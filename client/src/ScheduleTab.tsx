@@ -1,0 +1,871 @@
+// Engagement Schedule tab — React port of
+// engagement-schedule-no-small-group/index.html (single-file vanilla JS
+// app). Same behaviour, same localStorage keys/shapes, same look. The
+// Small Group panel render stays commented out on exactly one line (the
+// Small Groups still count in the data/stats, exactly as in the source).
+
+import { useEffect, useMemo, useState } from "react";
+import { useLang } from "./i18n";
+import {
+  START_COLORS,
+  WINDOWS,
+  LINK_COLORS,
+  LS_SCHEDULE,
+  LS_PLAN,
+  LS_SUB,
+  LS_PAGE,
+  activeSession,
+  bigGroups,
+  buildPlan,
+  buildScheduleData,
+  checkKey,
+  dhakaKey,
+  dhakaNow,
+  dayStats,
+  ensurePlanLines,
+  fmtDur,
+  fmtEngDate,
+  migrateCheckMap,
+  planLineKey,
+  planText,
+  rowState,
+  smallGroups,
+  toMin,
+  pad,
+  emptyCheck,
+  weekStats,
+  type CheckEntry,
+  type CheckMap,
+  type Plan,
+  type ScheduleData,
+} from "./scheduleLogic";
+import type { Group } from "./manageLogic";
+
+const COPY_SVG = (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+  >
+    <rect x="9" y="9" width="13" height="13" rx="2" />
+    <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+  </svg>
+);
+
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed: unknown = JSON.parse(raw);
+    return (parsed as T) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveJson(key: string, value: unknown) {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    /* storage unavailable — state just won't persist */
+  }
+}
+
+/* Prune a per-day store to the last 7 day-keys (06:00 AM day boundary). */
+function pruneDays<T>(store: Record<string, T>): Record<string, T> {
+  const keep: Record<string, boolean> = {};
+  for (let off = 0; off < 7; off++) keep[dhakaKey(off)] = true;
+  const out: Record<string, T> = {};
+  for (const k of Object.keys(store)) if (keep[k]) out[k] = store[k];
+  return out;
+}
+
+function fallbackCopy(t: string) {
+  const ta = document.createElement("textarea");
+  ta.value = t;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  try {
+    document.execCommand("copy");
+  } catch {
+    /* clipboard unavailable */
+  }
+  document.body.removeChild(ta);
+}
+
+function copyPlain(t: string) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    navigator.clipboard.writeText(t).catch(() => fallbackCopy(t));
+  } else {
+    fallbackCopy(t);
+  }
+}
+
+function clockStr(d: { h: number; m: number; s: number }): string {
+  let h12 = d.h % 12;
+  if (h12 === 0) h12 = 12;
+  return h12 + ":" + pad(d.m) + ":" + pad(d.s) + " " + (d.h >= 12 ? "PM" : "AM");
+}
+
+type UpItem = { name: string; sess: number; start: string; inMin: number };
+
+export function ScheduleTab({
+  groups,
+  onGoManage,
+}: {
+  /** The dynamic group list — the checklist, Up next and the
+      Distribution tracker all read from here. */
+  groups: Group[];
+  onGoManage: (section: "groups" | "providers") => void;
+}) {
+  const { t } = useLang();
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    const t = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(t);
+  }, []);
+
+  const now = useMemo(() => dhakaNow(new Date(nowMs)), [nowMs]);
+  const todayKey = useMemo(() => dhakaKey(0, new Date(nowMs)), [nowMs]);
+
+  /* The per-group schedule table, rebuilt from the current groups
+     whenever they change (edited times, added or deleted groups). */
+  const scheduleData: ScheduleData = useMemo(() => buildScheduleData(groups), [groups]);
+  const bigs = useMemo(() => bigGroups(groups), [groups]);
+  const smalls = useMemo(() => smallGroups(groups), [groups]);
+
+  /* Check records: migrate old index-based keys ("session-kind-position")
+     to id-based keys once, so a deleted group never shifts another
+     group's records. */
+  const [store, setStore] = useState<Record<string, CheckMap>>(() => {
+    const raw = loadJson<Record<string, CheckMap>>(LS_SCHEDULE, {});
+    return migrateCheckMap(raw, groups).store;
+  });
+  useEffect(() => {
+    const raw = loadJson<Record<string, CheckMap>>(LS_SCHEDULE, {});
+    const { store: migrated, changed } = migrateCheckMap(raw, groups);
+    if (changed) saveJson(LS_SCHEDULE, pruneDays(migrated));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const [planStore, setPlanStore] = useState<Record<string, Plan>>(() => {
+    const raw = loadJson<Record<string, Plan>>(LS_PLAN, {});
+    const out: Record<string, Plan> = {};
+    for (const [k, p] of Object.entries(raw)) {
+      if (p) out[k] = ensurePlanLines(p, bigs, scheduleData);
+    }
+    return out;
+  });
+  useEffect(() => {
+    const raw = loadJson<Record<string, Plan>>(LS_PLAN, {});
+    let changed = false;
+    const out: Record<string, Plan> = {};
+    for (const [k, p] of Object.entries(raw)) {
+      if (!p) continue;
+      const migrated = ensurePlanLines(p, bigs, scheduleData);
+      if (migrated !== p) changed = true;
+      out[k] = migrated;
+    }
+    if (changed) saveJson(LS_PLAN, out);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const [subStore, setSubStore] = useState<Record<string, Record<string, boolean>>>(() =>
+    loadJson(LS_SUB, {}),
+  );
+  const [page, setPageState] = useState<"schedule" | "dist">(() => {
+    const v = loadJson<string>(LS_PAGE, "schedule");
+    return v === "dist" ? "dist" : "schedule";
+  });
+  const [selected, setSelected] = useState<number | null>(null);
+  const [manual, setManual] = useState(false);
+
+  /* Tracker state — restored from today's saved plan on load. */
+  const [linkCount, setLinkCountState] = useState(() => {
+    const p = loadJson<Record<string, Plan>>(LS_PLAN, {})[dhakaKey(0)];
+    return p ? Math.min(4, Math.max(1, p.links.length)) : 2;
+  });
+  const [fields, setFields] = useState<string[]>(() => {
+    const p = loadJson<Record<string, Plan>>(LS_PLAN, {})[dhakaKey(0)];
+    const n = p ? p.links.length : 2;
+    return Array.from({ length: n }, (_, i) => p?.links[i] ?? "");
+  });
+  const [hint, setHint] = useState("");
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [copyAllDone, setCopyAllDone] = useState(false);
+
+  const checks: CheckMap = store[todayKey] ?? {};
+  const plan: Plan | null = planStore[todayKey] ?? null;
+  const submittedToday: Record<string, boolean> = subStore[todayKey] ?? {};
+
+  /* Day rollover (06:00 AM): swap in the new day's checks/plan. */
+  const [seenDay, setSeenDay] = useState(todayKey);
+  useEffect(() => {
+    if (todayKey === seenDay) return;
+    setSeenDay(todayKey);
+    const p = planStore[todayKey] ?? null;
+    const n = p ? p.links.length : 2;
+    setLinkCountState(n);
+    setFields(Array.from({ length: n }, (_, i) => p?.links[i] ?? ""));
+  }, [todayKey, seenDay, planStore]);
+
+  const showPage = (p: "schedule" | "dist") => {
+    setPageState(p);
+    saveJson(LS_PAGE, p);
+  };
+
+  const saveStore = (next: Record<string, CheckMap>) => {
+    const pruned = pruneDays(next);
+    setStore(pruned);
+    saveJson(LS_SCHEDULE, pruned);
+  };
+  const updateCheck = (key: string, patch: Partial<CheckEntry>) => {
+    const cur = checks[key] ?? emptyCheck();
+    saveStore({ ...store, [todayKey]: { ...checks, [key]: { ...cur, ...patch } } });
+  };
+  const handleYn = (key: string, val: "yes" | "no") => {
+    const cur = checks[key] ?? emptyCheck();
+    if (cur.link === val) return;
+    if (val === "no") updateCheck(key, { link: "no", eng: false, done: false });
+    else updateCheck(key, { link: "yes", reason: null });
+  };
+  const handleRsn = (key: string, val: "notime" | "closed") => {
+    const cur = checks[key] ?? emptyCheck();
+    if (cur.link !== "no") return;
+    updateCheck(key, { reason: val });
+  };
+  const handleChk = (key: string, i: 1 | 2) => {
+    const cur = checks[key] ?? emptyCheck();
+    if (cur.link !== "yes") return;
+    updateCheck(key, i === 1 ? { eng: !cur.eng } : { done: !cur.done });
+  };
+
+  const savePlan = (next: Plan | null) => {
+    const nextStore = { ...planStore, [todayKey]: next };
+    setPlanStore(nextStore);
+    saveJson(LS_PLAN, nextStore);
+  };
+  const clearSubmitted = () => {
+    const next = { ...subStore };
+    delete next[todayKey];
+    setSubStore(next);
+    saveJson(LS_SUB, next);
+  };
+  const markSubmitted = (key: string) => {
+    const next = {
+      ...subStore,
+      [todayKey]: { ...(subStore[todayKey] ?? {}), [key]: true },
+    };
+    const pruned = pruneDays(next);
+    setSubStore(pruned);
+    saveJson(LS_SUB, pruned);
+  };
+
+  const setCount = (n: number) => {
+    const c = Math.min(4, Math.max(1, n));
+    setLinkCountState(c);
+    setFields((prev) => Array.from({ length: c }, (_, i) => prev[i] ?? ""));
+  };
+
+  const handleDistribute = () => {
+    const links = fields.map((f) => f.trim()).filter(Boolean);
+    if (!links.length) {
+      setHint("Add the links first.");
+      return;
+    }
+    if (!bigs.length) {
+      setHint(t("sch.noBig"));
+      return;
+    }
+    savePlan(buildPlan(links, bigs));
+    clearSubmitted();
+    setHint("Distribution done. See below which link goes to which group and when.");
+  };
+  const handleClearPlan = () => {
+    savePlan(null);
+    clearSubmitted();
+    setHint("Cleared. Add new links.");
+  };
+  const handleCopyAll = () => {
+    if (!plan) return;
+    copyPlain(planText(plan));
+    setCopyAllDone(true);
+    setTimeout(() => setCopyAllDone(false), 1200);
+  };
+  const handleCopyOne = (url: string) => {
+    copyPlain(url);
+    setCopiedUrl(url);
+    setTimeout(() => setCopiedUrl((cur) => (cur === url ? null : cur)), 1200);
+  };
+
+  /* ---- derived schedule state (recomputed every tick) ---- */
+  const act = activeSession(now.min);
+  const sel = manual && selected !== null ? selected : act;
+  const data = scheduleData[sel];
+  const tst = dayStats(checks, data, groups);
+  const tpct = tst.eligible ? Math.round((tst.done / tst.eligible) * 100) : 100;
+  const wst = weekStats(store, scheduleData, groups);
+  const wpct = wst.eligible ? Math.round((wst.done / wst.eligible) * 100) : 100;
+  const nowFrac = now.min + now.sec / 60;
+  const resetIn = nowFrac < 360 ? 360 - nowFrac : 1440 - nowFrac + 360;
+  const rs = Math.floor(resetIn * 60);
+  const rh = Math.floor(rs / 3600);
+  const rm = Math.floor((rs % 3600) / 60);
+  const rsec = rs % 60;
+  const dayInfo =
+    fmtEngDate(todayKey) +
+    " · Reset in " +
+    (rh ? rh + "h " : "") +
+    pad(rm) +
+    "m " +
+    pad(rsec) +
+    "s";
+
+  const ups: UpItem[] = useMemo(() => {
+    const list: UpItem[] = [];
+    for (let s2 = 1; s2 <= 4; s2++) {
+      for (const [kind, names] of [
+        ["big", bigs],
+        ["small", smalls],
+      ] as const) {
+        scheduleData[s2][kind].forEach((slot, i) => {
+          if (!slot) return;
+          let diff = toMin(slot[0]) - nowFrac;
+          if (diff <= 0) diff += 1440;
+          list.push({ name: names[i].name, sess: s2, start: slot[0], inMin: diff });
+        });
+      }
+    }
+    list.sort((a, b) => a.inMin - b.inMin);
+    return list;
+  }, [nowFrac, bigs, smalls, scheduleData]);
+  const soon = ups.filter((u) => u.inMin <= 5);
+  const nextList = ups.slice(0, 6);
+
+  /* Submitted count for the Distribution tab badge. */
+  let planLines = 0;
+  let submittedCount = 0;
+  if (plan) {
+    for (const line of plan.lines) {
+      planLines += 1;
+      if (submittedToday[planLineKey(line)]) submittedCount += 1;
+    }
+  }
+
+  const onSelectSession = (n: number) => {
+    setManual(n !== act);
+    setSelected(n);
+  };
+
+  return (
+    <div className="sch" data-page={page}>
+      <div className="sch-wrap">
+        <div className="head">
+          <h1 className="title">
+            Engagement <span className="grad">Schedule</span>
+          </h1>
+          <div className="clockbar">
+            <div className="clock">
+              <span>{clockStr(now)}</span>
+              <small>Dhaka Time</small>
+            </div>
+            <div className="live-banner">
+              <span className="dot" />
+              <span>
+                Session {act} LIVE · {WINDOWS[act]}
+              </span>
+            </div>
+            <button
+              type="button"
+              className="btn small ghost sched-edit-btn"
+              onClick={() => onGoManage("groups")}
+            >
+              {t("sch.editSchedule")}
+            </button>
+          </div>
+        </div>
+
+        <nav className="pagetabs" aria-label="Pages">
+          <button
+            type="button"
+            className="pagetab"
+            aria-selected={page === "schedule" ? "true" : "false"}
+            onClick={() => showPage("schedule")}
+          >
+            Schedule
+          </button>
+          <button
+            type="button"
+            className="pagetab"
+            aria-selected={page === "dist" ? "true" : "false"}
+            onClick={() => showPage("dist")}
+          >
+            Distribution
+            {plan && planLines > 0 && (
+              <span className="dist-badge">
+                {submittedCount}/{planLines} submitted
+              </span>
+            )}
+          </button>
+        </nav>
+
+        {page === "schedule" && (
+          <>
+            <section className="pcard" aria-label="Progress">
+              <div className="p-group">
+                <span className="p-label">Today</span>
+                <div className="p-track">
+                  <i style={{ width: tpct + "%" }} />
+                </div>
+                <span className="p-pct">
+                  {tpct}% · {tst.done}/{tst.eligible}
+                </span>
+              </div>
+              <div className="p-group">
+                <span className="p-label">Week</span>
+                <div className="p-track">
+                  <i style={{ width: wpct + "%" }} />
+                </div>
+                <span className="p-pct">
+                  {wpct}% · {wst.done}/{wst.eligible}
+                </span>
+              </div>
+              <div className="p-meta">
+                <p className="p-note">{dayInfo}</p>
+                <p className="p-note week">
+                  {wst.days < 7 ? wst.days + " of 7 days" : "Last 7 days"}
+                </p>
+              </div>
+            </section>
+
+            <nav className="tabs" role="tablist" aria-label="Sessions">
+              {[1, 2, 3, 4].map((n) => (
+                <button
+                  key={n}
+                  type="button"
+                  className={"tab" + (n === act ? " is-live" : "")}
+                  role="tab"
+                  aria-selected={n === sel ? "true" : "false"}
+                  onClick={() => onSelectSession(n)}
+                >
+                  <span className="live-tag">● LIVE</span>
+                  <span className="t-name">Session {n}</span>
+                  <span className="t-win">{WINDOWS[n]}</span>
+                </button>
+              ))}
+            </nav>
+            {manual && (
+              <p className="view-note">
+                <button
+                  id="backLive"
+                  type="button"
+                  onClick={() => {
+                    setManual(false);
+                    setSelected(act);
+                  }}
+                >
+                  Back to live
+                </button>
+              </p>
+            )}
+
+            <div className="layout">
+              <main className="panels">
+                <SchedulePanel
+                  kind="big"
+                  title="Big Group"
+                  names={bigs.map((g) => g.name)}
+                  ids={bigs.map((g) => g.id)}
+                  slots={data.big}
+                  sessNum={sel}
+                  nowMin={now.min}
+                  checks={checks}
+                  plan={plan}
+                  onYn={handleYn}
+                  onChk={handleChk}
+                  onRsn={handleRsn}
+                />
+                {/* <SchedulePanel kind="small" title="Small Group" names={smalls.map((g) => g.name)} ids={smalls.map((g) => g.id)} slots={data.small} sessNum={sel} nowMin={now.min} checks={checks} plan={plan} onYn={handleYn} onChk={handleChk} onRsn={handleRsn} /> */}
+              </main>
+              <aside className="side" aria-label="Up next">
+                <h2 className="side-head">
+                  Up <span>next</span>
+                </h2>
+                {soon.length > 0 && (
+                  <>
+                    <p className="side-sub soon">● Starting in ≤ 5 min</p>
+                    <div className="side-body">
+                      {soon.map((u, i) => (
+                        <SideItem key={"soon-" + i} u={u} isSoon />
+                      ))}
+                    </div>
+                    <div className="side-divider" />
+                  </>
+                )}
+                <p className="side-sub">Next up</p>
+                <div className="side-body">
+                  {(() => {
+                    const rest = nextList.filter((u) => u.inMin > 5);
+                    const show =
+                      rest.length > 0
+                        ? rest.slice(0, soon.length ? 4 : 6)
+                        : nextList;
+                    if (show.length > 0)
+                      return show.map((u, i) => <SideItem key={"next-" + i} u={u} isSoon={false} />);
+                    if (soon.length > 0)
+                      return <span className="side-empty">More coming after these.</span>;
+                    return <span className="side-empty">No upcoming sessions.</span>;
+                  })()}
+                </div>
+              </aside>
+            </div>
+
+            <footer>All times Dhaka (Asia/Dhaka) · Resets 06:00 AM · Repeats daily</footer>
+          </>
+        )}
+
+        {page === "dist" && (
+          <>
+            <section className="tracker" aria-label="Link Tracker">
+              <div className="tr-head">
+                <span className="tr-title">Link Tracker</span>
+                <span className="tr-sub">Today's Link Distribution</span>
+                <button type="button" className="tr-clear" onClick={handleClearPlan}>
+                  Clear today
+                </button>
+              </div>
+              <div className="tr-count">
+                <span className="tr-step">Step 1 · How many links today?</span>
+                <span className="tr-count-btns">
+                  {[1, 2, 3, 4].map((n) => (
+                    <button
+                      key={n}
+                      type="button"
+                      className={"tr-count-btn" + (linkCount === n ? " sel" : "")}
+                      onClick={() => {
+                        setCount(n);
+                        clearSubmitted();
+                      }}
+                    >
+                      {n} link{n > 1 ? "s" : ""}
+                    </button>
+                  ))}
+                </span>
+              </div>
+              <div className="tr-step2">Step 2 · Paste your links</div>
+              <div className="tr-fields">
+                {fields.map((v, i) => (
+                  <div className="tr-field" key={i}>
+                    <span className="tr-dot" style={{ background: LINK_COLORS[i] }} />
+                    <input
+                      type="text"
+                      placeholder="Paste X link"
+                      value={v}
+                      onChange={(e) =>
+                        setFields((prev) => prev.map((x, j) => (j === i ? e.target.value : x)))
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+              <div className="tr-actions">
+                <button type="button" className="tr-assign" onClick={handleDistribute}>
+                  Distribute
+                </button>
+                <span className="tr-hint">{hint}</span>
+              </div>
+              {plan && plan.links.length > 0 && (
+                <div className="tr-plan">
+                  <div className="tr-plan-head">
+                    <b>Today's Distribution</b>
+                    <button type="button" className="tr-copy-all" onClick={handleCopyAll}>
+                      {copyAllDone ? "Copied ✓" : "Copy Full Plan"}
+                    </button>
+                  </div>
+                  {[1, 2, 3, 4].map((s) => {
+                    /* The plan text is frozen at distribution time: the
+                       lines carry their own group and time, so editing
+                       or deleting a group never rewrites an old plan. */
+                    const rows = plan.lines.filter((l) => l.sess === s);
+                    if (!rows.length) return null;
+                    return (
+                      <div className="tr-link-block" key={s}>
+                        {rows.map((line) => {
+                          const key = planLineKey(line);
+                          const done = !!submittedToday[key];
+                          return (
+                            <div
+                              key={key}
+                              className={"tr-plan-line" + (done ? " submitted" : "")}
+                            >
+                              <span className="tr-line-text">
+                                <b>{line.group}</b> == {line.time} ==&gt; {line.url}
+                              </span>
+                              <button
+                                type="button"
+                                className={"tr-copy-one" + (copiedUrl === line.url ? " copied" : "")}
+                                title="Copy link"
+                                disabled={done}
+                                onClick={() => handleCopyOne(line.url)}
+                              >
+                                {COPY_SVG}
+                              </button>
+                              <button
+                                type="button"
+                                className={"tr-tick" + (done ? " done" : "")}
+                                disabled={done}
+                                onClick={() => markSubmitted(key)}
+                              >
+                                {done ? "✓ Submitted" : "✓"}
+                              </button>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+
+            <footer>All times Dhaka (Asia/Dhaka) · Resets 06:00 AM · Repeats daily</footer>
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function SideItem({ u, isSoon }: { u: UpItem; isSoon: boolean }) {
+  const cdLabel = () => {
+    if (u.inMin < 1) return "● Starting now";
+    const totalSec = Math.max(0, Math.round((u.inMin - Math.floor(u.inMin)) * 60));
+    const mm = Math.floor(u.inMin);
+    return "in " + mm + ":" + pad(totalSec) + " min";
+  };
+  return (
+    <div className={"side-item" + (isSoon ? " is-soon" : "")}>
+      <b>{u.name}</b>
+      <span className="meta">
+        <span>
+          S{u.sess} · {u.start}
+        </span>
+        <span className={"cd" + (isSoon ? "" : " wait")}>
+          {isSoon ? cdLabel() : "in " + fmtDur(u.inMin)}
+        </span>
+      </span>
+    </div>
+  );
+}
+
+function SchedulePanel({
+  kind,
+  title,
+  names,
+  ids,
+  slots,
+  sessNum,
+  nowMin,
+  checks,
+  plan,
+  onYn,
+  onChk,
+  onRsn,
+}: {
+  kind: "big" | "small";
+  title: string;
+  names: string[];
+  /** Group ids, parallel to names — check records are keyed by id, so
+      deleting a group never shifts another group's records. */
+  ids: string[];
+  slots: ([string, string] | null)[];
+  sessNum: number;
+  nowMin: number;
+  checks: CheckMap;
+  plan: Plan | null;
+  onYn: (key: string, val: "yes" | "no") => void;
+  onChk: (key: string, i: 1 | 2) => void;
+  onRsn: (key: string, val: "notime" | "closed") => void;
+}) {
+  let liveCount = 0;
+  let total = 0;
+  slots.forEach((sl) => {
+    if (sl) {
+      total++;
+      if (rowState(sl[0], sl[1], nowMin).state === "live") liveCount++;
+    }
+  });
+  return (
+    <section className={"panel " + kind}>
+      <div className="panel-top">
+        <span className="panel-head">{title}</span>
+        <span className="panel-count">
+          <b>{liveCount}</b> of {total} live
+        </span>
+      </div>
+      <div className="rows">
+        {names.map((nm, i) => (
+          <ScheduleRow
+            key={ids[i] ?? nm}
+            name={nm}
+            slot={slots[i]}
+            sessNum={sessNum}
+            nowMin={nowMin}
+            kind={kind}
+            groupId={ids[i] ?? nm}
+            check={checks[checkKey(sessNum, kind, ids[i] ?? nm)]}
+            plan={plan}
+            onYn={onYn}
+            onChk={onChk}
+            onRsn={onRsn}
+          />
+        ))}
+      </div>
+    </section>
+  );
+}
+
+function ScheduleRow({
+  name,
+  slot,
+  sessNum,
+  nowMin,
+  kind,
+  groupId,
+  check,
+  plan,
+  onYn,
+  onChk,
+  onRsn,
+}: {
+  name: string;
+  slot: [string, string] | null;
+  sessNum: number;
+  nowMin: number;
+  kind: "big" | "small";
+  groupId: string;
+  check: CheckEntry | undefined;
+  plan: Plan | null;
+  onYn: (key: string, val: "yes" | "no") => void;
+  onChk: (key: string, i: 1 | 2) => void;
+  onRsn: (key: string, val: "notime" | "closed") => void;
+}) {
+  const key = checkKey(sessNum, kind, groupId);
+  const c: CheckEntry = check ?? emptyCheck();
+  const isComplete = c.link === "yes" && c.eng && c.done;
+  const isMissed = c.link === "no" && (c.reason === "notime" || c.reason === "closed");
+  const skipCls = isComplete ? " complete" : isMissed ? " missed" : c.link === "no" ? " skipped" : "";
+  /* The "→ Link N" hint comes from the frozen plan lines, so it never
+     changes when groups are edited or deleted after distributing. */
+  const hint =
+    kind === "big" && plan
+      ? (() => {
+          const line = plan.lines.find((l) => l.sess === sessNum && l.group === name);
+          return line ? "→ Link " + (plan.links.indexOf(line.url) + 1) : "";
+        })()
+      : "";
+
+  const checksJsx = (
+    <div className="checks">
+      <span className="yn">
+        <span className="yn-label">Link submitted?</span>
+        <button
+          type="button"
+          className={"yn-btn yes" + (c.link === "yes" ? " sel" : "")}
+          onClick={() => onYn(key, "yes")}
+        >
+          Yes
+        </button>
+        <button
+          type="button"
+          className={"yn-btn no" + (c.link === "no" ? " sel" : "")}
+          onClick={() => onYn(key, "no")}
+        >
+          No
+        </button>
+      </span>
+      <button
+        type="button"
+        className={"chk" + (c.eng ? " on" : "")}
+        disabled={c.link !== "yes"}
+        onClick={() => onChk(key, 1)}
+      >
+        <span className="box">{c.eng ? "✓" : ""}</span>Engaged all?
+      </button>
+      <button
+        type="button"
+        className={"chk" + (c.done ? " on" : "")}
+        disabled={c.link !== "yes"}
+        onClick={() => onChk(key, 2)}
+      >
+        <span className="box">{c.done ? "✓" : ""}</span>Done posted?
+      </button>
+      {c.link === "no" && (
+        <span className="why">
+          <span className="why-label">Why?</span>
+          <button
+            type="button"
+            className={"rsn-btn r-notime" + (c.reason === "notime" ? " sel" : "")}
+            onClick={() => onRsn(key, "notime")}
+          >
+            No time
+          </button>
+          <button
+            type="button"
+            className={"rsn-btn r-closed" + (c.reason === "closed" ? " sel" : "")}
+            onClick={() => onRsn(key, "closed")}
+          >
+            Group closed
+          </button>
+        </span>
+      )}
+    </div>
+  );
+
+  if (!slot) {
+    return (
+      <div className={"row none-row" + skipCls}>
+        <div className="main">
+          <div className="gname">{name}</div>
+          <div className="status">
+            <span className="sdot" />
+            <span className="stxt">No session</span>
+          </div>
+        </div>
+        {checksJsx}
+        <div className="pill none">No Session {sessNum}</div>
+      </div>
+    );
+  }
+
+  const st = rowState(slot[0], slot[1], nowMin);
+  const statusText =
+    st.state === "live"
+      ? "LIVE · " + fmtDur(st.left) + " left"
+      : st.state === "upcoming"
+        ? "In " + fmtDur(st.inMin)
+        : "Ended";
+  return (
+    <div className={"row " + st.state + skipCls}>
+      <div className="main">
+        <div className="gname">{name}</div>
+        <div className="status">
+          <span className="sdot" />
+          <span className="stxt">{statusText}</span>
+        </div>
+        {hint && <span className="tr-row-hint">{hint}</span>}
+      </div>
+      {checksJsx}
+      <div className="pill" style={{ background: START_COLORS[slot[0]] ?? "#818cf8" }}>
+        <span className="sess">S{sessNum}</span>
+        {slot[0]} → {slot[1]}
+      </div>
+      <div className="bar">
+        <i style={{ width: st.pct.toFixed(1) + "%" }} />
+      </div>
+    </div>
+  );
+}

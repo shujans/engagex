@@ -1,0 +1,405 @@
+// Pure, client-side Link Analyzer logic — no React, no I/O.
+// Kept separate from the component so the rules (normalization, dedupe,
+// per-group counts, pairwise overlap, session-tagged buckets) can be
+// tested on their own. The comment generator never touches this file.
+
+import { hhmmToMin, type Group } from "./manageLogic";
+import { isOwnLink } from "./authLogic";
+import { sessionDefs, type Language } from "./i18n";
+
+export type ParsedLink = { user: string; id: string; url: string };
+
+export type AnalyzerBatch = {
+  id: number;
+  group: string;
+  /** Which session these links belong to ("S1".."S4") — the batch was
+      pasted AS that session's links, so they stay recorded under it.
+      Old batches saved without a session are read back as "S1". */
+  session: string;
+  /** Every occurrence, in pasted order — duplicates are kept here on
+      purpose, so "×N" counts and raw totals stay honest. Dedupe happens
+      only inside analyzeBatches. */
+  links: ParsedLink[];
+  /** Pasted lines that contained no valid X status link. */
+  badLines: number;
+};
+
+export type LinkRow = {
+  user: string;
+  id: string;
+  url: string;
+  /** How many times this exact link appeared across ALL batches. */
+  count: number;
+  /** Distinct group names it came from, in first-appearance order. */
+  groups: string[];
+};
+
+export type GroupStat = {
+  group: string;
+  pasted: number;
+  unique: number;
+  dup: number;
+};
+
+export type OverlapPair = { a: string; b: string; count: number };
+
+export type SessionBucket = { name: string; time: string; links: ParsedLink[] };
+
+export type Analysis = {
+  /** Raw pasted link occurrences across all batches. */
+  raw: number;
+  /** Unique links across all batches (including the logged-in user's
+      own links — those are removed from cleanLinks below). */
+  unique: number;
+  /** raw - unique: how many duplicate copies were dropped. */
+  dupDropped: number;
+  /** Unique links of the logged-in user removed from the clean list. */
+  ownRemoved: number;
+  /** Distinct group names. */
+  groupCount: number;
+  /** Pasted lines that were not valid X status links. */
+  badLines: number;
+  /** Unique links in first-occurrence order, no numbers attached — the
+      logged-in user's own links are excluded. Day total. */
+  cleanLinks: ParsedLink[];
+  /** One row per unique link, most-duplicated first. */
+  linkRows: LinkRow[];
+  /** One row per group, in first-appearance order. */
+  groupStats: GroupStat[];
+  /** Pairs with at least one shared link, most-shared first. */
+  overlaps: OverlapPair[];
+  /** Clean links grouped by their ACTUAL session tag: S1 links stay in
+      S1, S2 links in S2. A link pasted under two sessions appears in
+      both buckets but counts once in the day total. */
+  sessions: SessionBucket[];
+};
+
+/** Same identity rule as the comment tab's parseLinks: x.com or
+    twitter.com, optional www, status id is the identity, query params
+    ignored — but occurrences are NOT deduped here. */
+const LINK_PATTERN =
+  /(?:https?:\/\/)?(?:www\.)?(?:x\.com|twitter\.com)\/([A-Za-z0-9_]+)\/status\/(\d+)/g;
+
+export function parseOccurrences(text: string): { links: ParsedLink[]; badLines: number } {
+  const links: ParsedLink[] = [];
+  let badLines = 0;
+  for (const rawLine of text.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    let found = false;
+    for (const m of line.matchAll(LINK_PATTERN)) {
+      const user = m[1] ?? "";
+      const id = m[2] ?? "";
+      if (!id) continue;
+      found = true;
+      links.push({ user, id, url: `https://x.com/${user}/status/${id}` });
+    }
+    if (!found) badLines += 1;
+  }
+  return { links, badLines };
+}
+
+// Session names/times for the analyzer (start times only, Dhaka clock).
+// S1 11:00, S2 15:00, S3 19:00, S4 23:00 — the fallback when a group has
+// no schedule of its own (custom one-off groups). Labels come from the
+// i18n dictionary so they follow the chosen language.
+export const SESSION_DEFS: { name: string; time: string }[] = sessionDefs("bn");
+
+export type SessionId = "S1" | "S2" | "S3" | "S4";
+
+/** Minutes since midnight. A window [start, end) is start-inclusive,
+    end-exclusive; end <= start means it spans midnight
+    (e.g. 23:00–02:30 → start 1380, end 150). */
+type SessionWindow = { session: SessionId; start: number; end: number };
+
+/** A group's sessions as detector windows (S1..Sn in stored order). A
+    group with fewer than 4 sessions simply has no later sessions. */
+function groupWindows(group: Group): SessionWindow[] {
+  return group.sessions.map((s, i) => ({
+    session: ("S" + (i + 1)) as SessionId,
+    start: hhmmToMin(s.start),
+    end: hhmmToMin(s.end),
+  }));
+}
+
+function dhakaMinutes(now: Date): number {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Dhaka",
+    hour: "numeric",
+    minute: "numeric",
+    hourCycle: "h23",
+  }).formatToParts(now);
+  const hour = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
+  const minute = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
+  return hour * 60 + minute;
+}
+
+function windowMatches(w: SessionWindow, m: number): boolean {
+  return w.start < w.end ? m >= w.start && m < w.end : m >= w.start || m < w.end;
+}
+
+/** Which session a pasted batch belongs to, from the group's own
+    schedule (Asia/Dhaka) — the groups list is the one source of truth,
+    so edited session times apply to new pastes immediately while old
+    batches keep their recorded session tag. The session running right
+    now wins, or the next one to start — wrapping to tomorrow's S1 when
+    past the last session (e.g. Mindshare at 22:45 → S1, Degen at
+    23:45 → S1). Unknown groups (the one-off "অন্য গ্রুপ…" name) fall
+    back to the plain start-time rule:
+    11:00–14:59 → S1, 15:00–18:59 → S2, 19:00–22:59 → S3,
+    23:00–02:59 → S4, 03:00–10:59 → S1. New batches are tagged with
+    this at paste time — the UI has no session picker anymore. */
+export function detectSession(
+  group: string,
+  groups: readonly Group[],
+  now = new Date(),
+): SessionId {
+  const m = dhakaMinutes(now);
+  const found = groups.find((g) => g.name === group);
+  const windows = found ? groupWindows(found) : null;
+  if (!windows || windows.length === 0) {
+    if (m >= 15 * 60 && m < 19 * 60) return "S2";
+    if (m >= 19 * 60 && m < 23 * 60) return "S3";
+    if (m >= 23 * 60 || m < 3 * 60) return "S4";
+    return "S1";
+  }
+  for (const w of windows) {
+    if (windowMatches(w, m)) return w.session;
+  }
+  // No session running — the next one to start wins. Minutes until each
+  // window's next start (today, else tomorrow).
+  let best: SessionId = "S1";
+  let bestIn = Number.POSITIVE_INFINITY;
+  for (const w of windows) {
+    const wait = w.start > m ? w.start - m : w.start + 24 * 60 - m;
+    if (wait < bestIn) {
+      bestIn = wait;
+      best = w.session;
+    }
+  }
+  return best;
+}
+
+/** Analyze saved batches. `excludeUsername` is the logged-in user's X
+    username — their own links are kept out of the clean list (and the
+    day total), but stay in linkRows/groupStats so the ×N accounting
+    stays honest. Empty means exclude nobody. */
+export function analyzeBatches(
+  batches: AnalyzerBatch[],
+  excludeUsername = "",
+  lang: Language = "bn",
+): Analysis {
+  const raw = batches.reduce((s, b) => s + b.links.length, 0);
+  const badLines = batches.reduce((s, b) => s + b.badLines, 0);
+
+  // Unique links in first-occurrence order, with occurrence counts.
+  type Seen = {
+    user: string;
+    id: string;
+    url: string;
+    count: number;
+    groups: string[];
+    firstIdx: number;
+  };
+  const byId = new Map<string, Seen>();
+  let idx = 0;
+  for (const b of batches) {
+    for (const l of b.links) {
+      const ex = byId.get(l.id);
+      if (ex) {
+        ex.count += 1;
+        if (!ex.groups.includes(b.group)) ex.groups.push(b.group);
+      } else {
+        byId.set(l.id, {
+          user: l.user,
+          id: l.id,
+          url: l.url,
+          count: 1,
+          groups: [b.group],
+          firstIdx: idx,
+        });
+      }
+      idx += 1;
+    }
+  }
+  const ordered = [...byId.values()].sort((a, b) => a.firstIdx - b.firstIdx);
+  const unique = ordered.length;
+  // The user's own links are not engagement targets — they are kept out
+  // of the clean list (and therefore out of the sessions and the day
+  // total), but stay in linkRows/groupStats so the ×N accounting stays
+  // honest.
+  const cleanLinks: ParsedLink[] = ordered
+    .filter((l) => !isOwnLink(l.user, excludeUsername))
+    .map(({ user, id, url }) => ({ user, id, url }));
+  const ownRemoved = unique - cleanLinks.length;
+  // Stable sort: ties keep first-occurrence order.
+  const linkRows: LinkRow[] = ordered
+    .map(({ user, id, url, count, groups }) => ({ user, id, url, count, groups }))
+    .sort((a, b) => b.count - a.count);
+
+  // Per-group stats, groups in first-appearance order.
+  const groupOrder: string[] = [];
+  const groupMap = new Map<string, { pasted: number; ids: Set<string> }>();
+  for (const b of batches) {
+    let g = groupMap.get(b.group);
+    if (!g) {
+      g = { pasted: 0, ids: new Set<string>() };
+      groupMap.set(b.group, g);
+      groupOrder.push(b.group);
+    }
+    g.pasted += b.links.length;
+    for (const l of b.links) g.ids.add(l.id);
+  }
+  const groupStats: GroupStat[] = groupOrder.map((group) => {
+    const g = groupMap.get(group)!;
+    return { group, pasted: g.pasted, unique: g.ids.size, dup: g.pasted - g.ids.size };
+  });
+
+  // Pairwise overlap: shared unique links between every two groups.
+  const overlaps: OverlapPair[] = [];
+  for (let i = 0; i < groupOrder.length; i++) {
+    for (let j = i + 1; j < groupOrder.length; j++) {
+      const a = groupOrder[i];
+      const b = groupOrder[j];
+      const setA = groupMap.get(a)!.ids;
+      const setB = groupMap.get(b)!.ids;
+      let count = 0;
+      for (const id of setA) if (setB.has(id)) count += 1;
+      if (count > 0) overlaps.push({ a, b, count });
+    }
+  }
+  overlaps.sort((x, y) => y.count - x.count);
+
+  // Sessions come from the batch tags, NOT from a split: every link
+  // pasted as S1 stays in S1, S2 links stay in S2. A link pasted under
+  // two different sessions appears in both buckets (deduped within each
+  // bucket, first-occurrence order) but counts once in the day total.
+  const cleanSet = new Set(cleanLinks.map((l) => l.id));
+  const sessions: SessionBucket[] = sessionDefs(lang).map((d) => ({ ...d, links: [] as ParsedLink[] }));
+  const sessionSeen = new Map<string, Set<string>>();
+  for (const b of batches) {
+    const bucket = sessions.find((s) => s.name === b.session) ?? sessions[0];
+    let seen = sessionSeen.get(bucket.name);
+    if (!seen) {
+      seen = new Set<string>();
+      sessionSeen.set(bucket.name, seen);
+    }
+    for (const l of b.links) {
+      if (!cleanSet.has(l.id) || seen.has(l.id)) continue;
+      seen.add(l.id);
+      bucket.links.push(l);
+    }
+  }
+
+  return {
+    raw,
+    unique,
+    dupDropped: raw - unique,
+    ownRemoved,
+    groupCount: groupOrder.length,
+    badLines,
+    cleanLinks,
+    linkRows,
+    groupStats,
+    overlaps,
+    sessions,
+  };
+}
+
+/* Bengali digits — same helper as App.tsx's bn(), duplicated here so this
+   logic file stays dependency-free (App imports nothing from it).
+   Language-aware: Bengali numerals for Bengali, Western digits otherwise. */
+const BN_DIGITS = ["০", "১", "২", "৩", "৪", "৫", "৬", "৭", "৮", "৯"];
+export function bn(n: number | string, lang: Language = "bn"): string {
+  if (lang === "bn") {
+    return String(n).replace(/[0-9]/g, (d) => BN_DIGITS[Number(d)] ?? d);
+  }
+  return String(n);
+}
+
+/* ---- Copy tracking (Copy All / Copy 10 / 20 / 30) ---- */
+
+/** Status ids already copied from the current clean list. */
+export type CopyState = string[];
+
+export function pendingLinks(
+  cleanLinks: ParsedLink[],
+  copiedIds: ReadonlySet<string>,
+): ParsedLink[] {
+  return cleanLinks.filter((l) => !copiedIds.has(l.id));
+}
+
+/** The next N pending links, in first-occurrence order. Copy All never
+    calls this — it copies everything and moves no pointer. */
+export function nextCopyBatch(
+  cleanLinks: ParsedLink[],
+  copiedIds: ReadonlySet<string>,
+  n: number,
+): { batch: ParsedLink[]; newCopiedIds: string[]; allCopied: boolean } {
+  const pending = pendingLinks(cleanLinks, copiedIds);
+  const batch = pending.slice(0, n);
+  const newCopiedIds = [...copiedIds, ...batch.map((l) => l.id)];
+  return { batch, newCopiedIds, allCopied: pending.length <= n };
+}
+
+/* ---- Comment queue (send clean links to the Comments tab) ---- */
+
+export type QueueState = { links: ParsedLink[]; doneIds: string[] };
+
+export function pendingQueueLinks(q: QueueState): ParsedLink[] {
+  const done = new Set(q.doneIds);
+  return q.links.filter((l) => !done.has(l.id));
+}
+
+/** First `size` pending links — one generate batch (default 20). */
+export function queueBatch(q: QueueState, size = 20): ParsedLink[] {
+  return pendingQueueLinks(q).slice(0, size);
+}
+
+/** Mark a generated batch as engaged; the links leave the pending queue. */
+export function markQueueBatchDone(q: QueueState, batchIds: string[]): QueueState {
+  const done = new Set(q.doneIds);
+  for (const id of batchIds) done.add(id);
+  return { links: q.links, doneIds: [...done] };
+}
+
+/** Append new links, skipping ids already queued or already engaged. */
+export function appendToQueue(
+  q: QueueState,
+  links: ParsedLink[],
+): { next: QueueState; added: number } {
+  const seen = new Set([...q.links.map((l) => l.id), ...q.doneIds]);
+  const fresh = links.filter((l) => !seen.has(l.id));
+  return { next: { links: [...q.links, ...fresh], doneIds: q.doneIds }, added: fresh.length };
+}
+
+/* ---- Engagement history ---- */
+
+export type EngagedEntry = { id: string; at: number };
+
+/** today = current calendar day, week = last 7×24h, month = current
+    calendar month — all in the browser's local time (Asia/Dhaka). */
+export function computeEngagementStats(
+  history: EngagedEntry[],
+  now = new Date(),
+): { today: number; week: number; month: number } {
+  const weekAgo = now.getTime() - 7 * 24 * 60 * 60 * 1000;
+  let today = 0;
+  let week = 0;
+  let month = 0;
+  for (const h of history) {
+    const d = new Date(h.at);
+    if (h.at > weekAgo && h.at <= now.getTime()) week += 1;
+    if (
+      d.getFullYear() === now.getFullYear() &&
+      d.getMonth() === now.getMonth() &&
+      d.getDate() === now.getDate()
+    ) {
+      today += 1;
+    }
+    if (d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth()) {
+      month += 1;
+    }
+  }
+  return { today, week, month };
+}

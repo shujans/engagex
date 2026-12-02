@@ -1,0 +1,19 @@
+# Netlify deploy settings for the X Comment Bot Dashboard.
+# Builds the same Vite client as Vercel (dist/) and serves the same
+# /api/* endpoints through the Netlify Functions in netlify/functions/.
+
+[build]
+  command = "npm run build"
+  publish = "dist"
+  functions = "netlify/functions"
+
+[build.environment]
+  NODE_VERSION = "20"
+
+# The dashboard calls /api/read-tweet and /api/generate-comment; on
+# Netlify those paths are rewritten to the functions below, so the client
+# code needs no change between Vercel and Netlify.
+[[redirects]]
+  from = "/api/*"
+  to = "/.netlify/functions/:splat"
+  status = 200
