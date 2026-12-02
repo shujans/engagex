@@ -6,7 +6,9 @@
 import { useEffect, useRef, useState, type FormEvent, type PointerEvent } from "react";
 import { fetchProfile, supabase } from "./supabaseClient";
 import {
+  hasSeenXPopup,
   isAuthFormValid,
+  markXPopupSeen,
   nextDodgeOffset,
   nextDodgeScale,
   normalizeUsername,
@@ -105,6 +107,27 @@ export function AuthPage({ onAuthed }: { onAuthed: (p: AuthProfile) => void }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [showDodgePopup]);
+
+  /* The X-username info popup is shown at most once per browser: the
+     first dismiss (✕, outside click, or Escape) remembers it in
+     localStorage, and later focuses never open it again. */
+  const openXPopup = () => {
+    if (!hasSeenXPopup(localStorage)) setShowXPopup(true);
+  };
+  const dismissXPopup = () => {
+    markXPopupSeen(localStorage);
+    setShowXPopup(false);
+  };
+
+  /* Escape closes the X-username popup (and remembers it was seen). */
+  useEffect(() => {
+    if (!showXPopup) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") dismissXPopup();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [showXPopup]);
 
   const handleDodge = (e: PointerEvent<HTMLButtonElement>) => {
     /* Mouse only: touch taps never dodge, they go straight to the
@@ -288,8 +311,8 @@ export function AuthPage({ onAuthed }: { onAuthed: (p: AuthProfile) => void }) {
                   spellCheck={false}
                   value={xUsername}
                   onChange={(e) => setXUsername(e.target.value)}
-                  onFocus={() => setShowXPopup(true)}
-                  onClick={() => setShowXPopup(true)}
+                  onFocus={openXPopup}
+                  onClick={openXPopup}
                 />
               </>
             )}
@@ -386,7 +409,7 @@ export function AuthPage({ onAuthed }: { onAuthed: (p: AuthProfile) => void }) {
       {showXPopup && (
         <div
           className="auth-pop-overlay"
-          onClick={() => setShowXPopup(false)}
+          onClick={dismissXPopup}
           role="presentation"
         >
           <div
@@ -399,7 +422,7 @@ export function AuthPage({ onAuthed }: { onAuthed: (p: AuthProfile) => void }) {
               type="button"
               className="auth-pop-close"
               aria-label={t("common.close")}
-              onClick={() => setShowXPopup(false)}
+              onClick={dismissXPopup}
             >
               ✕
             </button>

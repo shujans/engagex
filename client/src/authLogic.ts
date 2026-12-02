@@ -114,3 +114,33 @@ export function shouldShowDodgeExplain(
   if (alreadyShown || firstDodgeAt === null) return false;
   return now - firstDodgeAt >= DODGE_EXPLAIN_AFTER_MS;
 }
+
+/* ---- X-username info popup: show once per browser ---- */
+
+/** localStorage flag set the first time the X-username popup is
+    dismissed, so it is shown at most once per browser. Storage is
+    passed in (never touched directly) so the rule stays pure and
+    testable; the component passes localStorage. */
+export const X_POPUP_SEEN_KEY = "xcb-x-popup-seen";
+
+/** True when the X-username popup was already dismissed once in this
+    browser. A storage error (e.g. private mode) reads as "not seen",
+    so the popup may show again — harmless. */
+export function hasSeenXPopup(storage: Pick<Storage, "getItem">): boolean {
+  try {
+    return storage.getItem(X_POPUP_SEEN_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+/** Remember that the X-username popup was dismissed, so it is never
+    shown again in this browser. A storage error is swallowed: the
+    popup may show again, but nothing else breaks. */
+export function markXPopupSeen(storage: Pick<Storage, "setItem">): void {
+  try {
+    storage.setItem(X_POPUP_SEEN_KEY, "1");
+  } catch {
+    /* ignore: storage unavailable */
+  }
+}
