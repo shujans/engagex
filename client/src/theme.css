@@ -117,7 +117,12 @@ a { color: var(--neon); }
    position: fixed, so it can never overlap content. */
 .app { display: flex; flex-direction: column; min-height: 100vh; }
 @supports (min-height: 100dvh) { .app { min-height: 100dvh; } }
-.wrap { max-width: 1280px; margin: 0 auto; padding: 28px 16px 64px; position: relative; z-index: 1; flex: 1 0 auto; }
+/* NOTE: .wrap is a flex item of the column-flex .app, and its auto
+   horizontal margins defeat align-items: stretch, so without an explicit
+   width it shrink-wraps to its content (~445px on desktop) instead of
+   spanning the 1280px container. width: 100% restores the full width
+   (box-sizing is border-box, so the padding stays inside). */
+.wrap { width: 100%; max-width: 1280px; margin: 0 auto; padding: 28px 16px 64px; position: relative; z-index: 1; flex: 1 0 auto; }
 
 /* ---- top navigation bar (sticky) ---- */
 .navbar {
@@ -343,7 +348,7 @@ details.how li { margin: 4px 0; }
 
 .credit {
   margin: auto auto 0; text-align: center; font-size: 16px; font-weight: 700; line-height: 1.5;
-  color: var(--dim); letter-spacing: 0.02em; padding: 0 12px;
+  color: var(--dim); letter-spacing: 0.02em; padding: 24px 12px;
   position: relative; z-index: 1;
 }
 @media (min-width: 640px) {
