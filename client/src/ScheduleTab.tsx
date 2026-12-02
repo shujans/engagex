@@ -305,7 +305,11 @@ export function ScheduleTab({
   const act = activeSession(now.min);
   const sel = manual && selected !== null ? selected : act;
   const data = scheduleData[sel];
-  const tst = dayStats(checks, data, groups);
+  /* dayStats needs the whole day's table (it iterates sessions 1..4),
+     not the selected session's {big, small} slice — passing `data`
+     made data[1] undefined and threw on the first Schedule render,
+     unmounting the whole app. */
+  const tst = dayStats(checks, scheduleData, groups);
   const tpct = tst.eligible ? Math.round((tst.done / tst.eligible) * 100) : 100;
   const wst = weekStats(store, scheduleData, groups);
   const wpct = wst.eligible ? Math.round((wst.done / wst.eligible) * 100) : 100;
