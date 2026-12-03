@@ -8,8 +8,12 @@ import { useEffect, useMemo, useState } from "react";
 import { sessionDefs, useLang, type Language } from "./i18n";
 import {
   analyzeBatches,
+  analyzeSession,
   computeEngagementStats,
+  currentSessionId,
+  daySessionSummary,
   detectSession,
+  isSessionEnded,
   nextCopyBatch,
   parseOccurrences,
   type Analysis,
@@ -144,6 +148,21 @@ export function LinkAnalyzer({
     const b = loadBatches();
     return b.length ? analyzeBatches(b, excludeUsername, lang) : null;
   });
+  // The batches the snapshot above was computed from — the per-session
+  // stats in the results block come from these, so the stats always
+  // match the clean list, groups and overlap shown below them.
+  const [analyzedBatches, setAnalyzedBatches] = useState<AnalyzerBatch[] | null>(() => {
+    const b = loadBatches();
+    return b.length ? b : null;
+  });
+
+  // Re-render once a minute so the current session — and the
+  // active/history split — stays correct while the tab is open.
+  const [nowTick, setNowTick] = useState(0);
+  useEffect(() => {
+    const id = window.setInterval(() => setNowTick((x) => x + 1), 60000);
+    return () => window.clearInterval(id);
+  }, []);
 
   const liveCount = parseOccurrences(paste).links.length;
 
@@ -151,6 +170,7 @@ export function LinkAnalyzer({
     setBatches(next);
     persistBatches(next);
     setAnalysis(null);
+    setAnalyzedBatches(null);
   };
 
   const handleAddBatch = () => {
@@ -194,6 +214,7 @@ export function LinkAnalyzer({
     if (!batches.length) return;
     const a = analyzeBatches(batches, excludeUsername, lang);
     setAnalysis(a);
+    setAnalyzedBatches([...batches]);
     toast(t("a.toastAnalyzed", { n: fmt(a.unique) }));
   };
 
@@ -263,6 +284,40 @@ export function LinkAnalyzer({
     [lang],
   );
 
+  // Per-session view: the stats block counts only the CURRENT session,
+  // and a batch leaves the active chips for the history section once
+  // its session has ended. History is derived from the saved batches —
+  // no new storage needed.
+  const now = new Date();
+  const currentSession = currentSessionId(now);
+  const activeBatches = useMemo(
+    () => batches.filter((b) => !isSessionEnded(b.session, now)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [batches, nowTick],
+  );
+  const historyBatches = useMemo(
+    () => batches.filter((b) => isSessionEnded(b.session, now)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [batches, nowTick],
+  );
+  const currentAnalysis = useMemo(
+    () =>
+      analyzedBatches
+        ? analyzeSession(analyzedBatches, currentSession, excludeUsername, lang)
+        : null,
+    [analyzedBatches, currentSession, excludeUsername, lang],
+  );
+  const historyAnalyses = useMemo(() => {
+    const out = new Map<string, Analysis>();
+    for (const s of ["S1", "S2", "S3", "S4"] as const) {
+      if (historyBatches.some((b) => b.session === s)) {
+        out.set(s, analyzeSession(batches, s, excludeUsername, lang));
+      }
+    }
+    return out;
+  }, [batches, historyBatches, excludeUsername, lang]);
+  const daySummary = useMemo(() => daySessionSummary(batches), [batches]);
+
   return (
     <>
       <section className="card" aria-labelledby="h-analyzer">
@@ -326,17 +381,19 @@ export function LinkAnalyzer({
 
         {batches.length > 0 && (
           <>
-            <div className="an-batches">
-              {batches.map((b) => (
-                <span className="an-batch" key={b.id}>
-                  <b>{b.group}</b> · {sessionLabel(b.session, lang)} · {t("a.sessionLinks", { n: fmt(b.links.length) })}
-                  {b.badLines > 0 ? t("a.batchBad", { n: fmt(b.badLines) }) : ""}
-                  <button type="button" aria-label={t("a.removeBatchAria")} onClick={() => handleRemoveBatch(b.id)}>
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
+            {activeBatches.length > 0 && (
+              <div className="an-batches">
+                {activeBatches.map((b) => (
+                  <span className="an-batch" key={b.id}>
+                    <b>{b.group}</b> · {sessionLabel(b.session, lang)} · {t("a.sessionLinks", { n: fmt(b.links.length) })}
+                    {b.badLines > 0 ? t("a.batchBad", { n: fmt(b.badLines) }) : ""}
+                    <button type="button" aria-label={t("a.removeBatchAria")} onClick={() => handleRemoveBatch(b.id)}>
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <div className="row" style={{ marginTop: 14, alignItems: "stretch" }}>
               <button className="btn primary" type="button" onClick={handleAnalyze} style={{ flex: 1, marginTop: 0 }}>
                 {t("a.analyze")}
@@ -348,6 +405,55 @@ export function LinkAnalyzer({
           </>
         )}
       </section>
+
+      {historyBatches.length > 0 && (
+        <section className="card" aria-labelledby="h-history">
+          <h2 id="h-history">{t("a.historyTitle")}</h2>
+          {(["S1", "S2", "S3", "S4"] as const).map((s) => {
+            const sa = historyAnalyses.get(s);
+            if (!sa) return null;
+            const sb = historyBatches.filter((b) => b.session === s);
+            return (
+              <div key={s} style={{ marginBottom: 16 }}>
+                <div className="an-head">
+                  <h3>{sessionLabel(s, lang)}</h3>
+                </div>
+                <p className="sub" style={{ margin: "4px 0 10px" }}>
+                  {t("a.historyStatLine", {
+                    a: fmt(sa.raw),
+                    b: fmt(sa.unique),
+                    c: fmt(sa.dupDropped),
+                    d: fmt(sa.groupCount),
+                  })}
+                </p>
+                <div className="an-batches" style={{ marginTop: 0 }}>
+                  {sb.map((b) => (
+                    <span className="an-batch" key={b.id}>
+                      <b>{b.group}</b> · {sessionLabel(b.session, lang)} · {t("a.sessionLinks", { n: fmt(b.links.length) })}
+                      {b.badLines > 0 ? t("a.batchBad", { n: fmt(b.badLines) }) : ""}
+                      <button type="button" aria-label={t("a.removeBatchAria")} onClick={() => handleRemoveBatch(b.id)}>
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            );
+          })}
+          <div className="an-day-summary">
+            <b>{t("a.daySummary")}</b>
+            <span>
+              {t("a.daySummaryLine", {
+                s1: fmt(daySummary.S1),
+                s2: fmt(daySummary.S2),
+                s3: fmt(daySummary.S3),
+                s4: fmt(daySummary.S4),
+                total: fmt(daySummary.total),
+              })}
+            </span>
+          </div>
+        </section>
+      )}
 
       <section className="card" aria-labelledby="h-engaged">
         <h2 id="h-engaged">{t("a.engagedTitle")}</h2>
@@ -367,31 +473,34 @@ export function LinkAnalyzer({
         </div>
       </section>
 
-      {analysis && (
+      {analysis && currentAnalysis && (
         <>
+          <p className="sub" style={{ marginBottom: 10 }}>
+            {t("a.currentSession")}: <b>{sessionLabel(currentSession, lang)}</b>
+          </p>
           <div className="stats big" aria-label={t("a.statsAria")}>
             <div className="stat">
-              <b>{fmt(analysis.raw)}</b>
+              <b>{fmt(currentAnalysis.raw)}</b>
               <span>{t("c.statTotal")}</span>
             </div>
             <div className="stat">
-              <b>{fmt(analysis.unique)}</b>
+              <b>{fmt(currentAnalysis.unique)}</b>
               <span>{t("a.statUnique")}</span>
             </div>
             <div className="stat">
-              <b>{fmt(analysis.dupDropped)}</b>
+              <b>{fmt(currentAnalysis.dupDropped)}</b>
               <span>{t("a.statDup")}</span>
             </div>
             <div className="stat">
-              <b>{fmt(analysis.groupCount)}</b>
+              <b>{fmt(currentAnalysis.groupCount)}</b>
               <span>{t("a.statGroups")}</span>
             </div>
             <div className="stat">
-              <b>{fmt(analysis.cleanLinks.length)}</b>
-              <span>{t("a.statDayTotal")}</span>
+              <b>{fmt(currentAnalysis.cleanLinks.length)}</b>
+              <span>{t("a.sessionTotal")}</span>
             </div>
             <div className="stat">
-              <b>{fmt(analysis.badLines)}</b>
+              <b>{fmt(currentAnalysis.badLines)}</b>
               <span>{t("a.statBadLines")}</span>
             </div>
           </div>

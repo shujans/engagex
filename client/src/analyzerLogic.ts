@@ -180,6 +180,71 @@ export function detectSession(
   return best;
 }
 
+/** Session numbers in day order — S1 < S2 < S3 < S4. Unknown tags
+    read back as S1, same as loadBatches does. */
+export function sessionNum(session: string): number {
+  const n = Number(session.replace(/^S/i, ""));
+  return Number.isFinite(n) && n >= 1 && n <= 4 ? n : 1;
+}
+
+/** Which session is running right now (Asia/Dhaka, start-time rule):
+    11:00–14:59 S1, 15:00–18:59 S2, 19:00–22:59 S3, 23:00–02:59 S4,
+    03:00–10:59 S1 (after S4 ended, the next day's S1 is current). */
+export function currentSessionId(now = new Date()): SessionId {
+  const m = dhakaMinutes(now);
+  if (m >= 15 * 60 && m < 19 * 60) return "S2";
+  if (m >= 19 * 60 && m < 23 * 60) return "S3";
+  if (m >= 23 * 60 || m < 3 * 60) return "S4";
+  return "S1";
+}
+
+/** Has a session ended yet? A session is ended when its number is
+    below the current session's number. In the morning window
+    (03:00–10:59) S4 has ended and the next day's S1 is current, so
+    S2/S3/S4 batches can only be yesterday's — they are history, while
+    S1 stays active (it may be pasted ahead for today's S1). */
+export function isSessionEnded(session: string, now = new Date()): boolean {
+  const m = dhakaMinutes(now);
+  if (m >= 3 * 60 && m < 11 * 60) return sessionNum(session) !== 1;
+  return sessionNum(session) < sessionNum(currentSessionId(now));
+}
+
+/** Analyze only one session's batches — the same counting rules as
+    analyzeBatches, grouped by session instead of all-together. */
+export function analyzeSession(
+  batches: AnalyzerBatch[],
+  session: string,
+  excludeUsername = "",
+  lang: Language = "bn",
+): Analysis {
+  return analyzeBatches(
+    batches.filter((b) => b.session === session),
+    excludeUsername,
+    lang,
+  );
+}
+
+/** Raw link counts per session for today, plus the day raw total.
+    Per-session raws add up to the total. */
+export function daySessionSummary(batches: AnalyzerBatch[]): {
+  S1: number;
+  S2: number;
+  S3: number;
+  S4: number;
+  total: number;
+} {
+  const out = { S1: 0, S2: 0, S3: 0, S4: 0, total: 0 };
+  for (const b of batches) {
+    const n = b.links.length;
+    out.total += n;
+    if (b.session === "S2") out.S2 += n;
+    else if (b.session === "S3") out.S3 += n;
+    else if (b.session === "S4") out.S4 += n;
+    else out.S1 += n;
+  }
+  return out;
+}
+
 /** Analyze saved batches. `excludeUsername` is the logged-in user's X
     username — their own links are kept out of the clean list (and the
     day total), but stay in linkRows/groupStats so the ×N accounting

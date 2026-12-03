@@ -377,6 +377,10 @@ details.how li { margin: 4px 0; }
 }
 .an-batch button:hover { background: var(--bad); color: #fff; }
 
+/* session history day summary — session counts on one wrapped line */
+.an-day-summary { display: flex; flex-wrap: wrap; gap: 6px 16px; align-items: baseline; border-top: 1px solid var(--line-soft); padding-top: 12px; margin-top: 4px; }
+.an-day-summary span { color: var(--muted); font-weight: 600; }
+
 /* summary stats — bigger gradient numbers, 3 per row (2 per row on phones) */
 .stats.big { margin-bottom: 16px; }
 .stats.big .stat { flex-basis: 33.333%; padding: 16px 6px; }
