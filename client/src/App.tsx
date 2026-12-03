@@ -603,8 +603,8 @@ export function App() {
   /* ---------------- main flow ---------------- */
 
   /* Generate comments for an explicit list of links. In queue mode the
-     list is the next 20 pending queue links; otherwise it is whatever
-     the user pasted in the textarea. */
+     list is the next 20 pending queue links; otherwise it is the first
+     20 pasted links — any rest goes into the queue for "Next 20". */
   const generateFor = async (targets: { user: string; id: string; url: string }[]) => {
     if (busy) return;
     if (targets.length === 0) {
@@ -677,7 +677,23 @@ export function App() {
       // whole textarea.
       void generateFor(queueBatch(queue, 20));
     } else {
-      void generateFor(parseLinks(links));
+      const parsed = parseLinks(links);
+      if (parsed.length > 20) {
+        // Direct paste of more than one batch: generate the first 20
+        // now and queue the rest, so "Next 20" continues with them
+        // instead of all links generating at once.
+        const rest = parsed.slice(20);
+        const { next } = appendToQueue(queue, rest);
+        setQueue(next);
+        setLinks(
+          pendingQueueLinks(next)
+            .map((l) => l.url)
+            .join("\n"),
+        );
+        void generateFor(parsed.slice(0, 20));
+      } else {
+        void generateFor(parsed);
+      }
     }
   };
 
@@ -728,6 +744,21 @@ export function App() {
     } else {
       toast(t("t.queueDoneShort"));
     }
+  };
+
+  /* Editing the links box while a queue is active edits the queue
+     itself: a line deleted here leaves the queue (and stays deleted
+     after a reload), a line kept stays pending. The box is never
+     locked, so manual select + delete works in queue mode too. */
+  const handleLinksChange = (text: string) => {
+    setLinks(text);
+    if (!queueActive) return;
+    const edited = parseLinks(text);
+    const editedIds = new Set(edited.map((l) => l.id));
+    setQueue({
+      links: edited,
+      doneIds: queue.doneIds.filter((id) => editedIds.has(id)),
+    });
   };
 
   const handleClearQueue = () => {
@@ -995,16 +1026,14 @@ export function App() {
             placeholder={t("c.linksPlaceholder")}
             spellCheck={false}
             value={links}
-            onChange={(e) => setLinks(e.target.value)}
-            disabled={queueActive}
+            onChange={(e) => handleLinksChange(e.target.value)}
           />
           <div className="row" style={{ marginTop: 8, justifyContent: "space-between" }}>
             <span className="linkcount">{t("common.linksCaught", { n: fmt(linkCount) })}</span>
             <button
               className="btn small ghost"
               type="button"
-              onClick={() => setLinks("")}
-              disabled={queueActive}
+              onClick={queueActive ? handleClearQueue : () => setLinks("")}
             >
               {t("common.clearLinks")}
             </button>
