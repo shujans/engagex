@@ -320,7 +320,7 @@ export function LinkAnalyzer({
           </button>
         </div>
 
-        <button className="btn" type="button" onClick={handleAddBatch} style={{ marginTop: 12 }}>
+        <button className="btn primary" type="button" onClick={handleAddBatch} style={{ marginTop: 12 }}>
           {t("a.addBatch")}
         </button>
 
