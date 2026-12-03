@@ -28,6 +28,13 @@ import { LinkAnalyzer } from "./LinkAnalyzer";
 import { AuthPage } from "./AuthPage";
 import { fetchProfile, isSupabaseConfigured, supabase } from "./supabaseClient";
 import type { AuthProfile } from "./authLogic";
+import {
+  bindSyncStatus,
+  deactivateSync,
+  ensureSyncForUser,
+  getSyncEngine,
+  type SyncStatus,
+} from "./sync";
 import { ScheduleTab } from "./ScheduleTab";
 import { DocumentationTab } from "./DocumentationTab";
 import { ManageTab, type ManageSection } from "./ManageTab";
@@ -317,21 +324,49 @@ export function App() {
      the app works exactly as before (no login, local data only). */
   const [authProfile, setAuthProfile] = useState<AuthProfile | null>(null);
   const [authChecked, setAuthChecked] = useState(!isSupabaseConfigured);
+  /* Cloud sync status for the navbar pill. Null while logged out or
+     unconfigured, so the pill simply does not show. */
+  const [syncStatus, setSyncStatus] = useState<SyncStatus | null>(null);
 
   useEffect(() => {
     if (!isSupabaseConfigured || !supabase) return;
     let alive = true;
     const load = async (userId: string | null) => {
       if (!userId) {
+        deactivateSync();
         if (alive) {
           setAuthProfile(null);
           setAuthChecked(true);
+          setSyncStatus(null);
         }
         return;
       }
       const p = await fetchProfile(userId);
       if (!alive) return;
-      setAuthProfile(p && p.approved ? p : null);
+      if (p && p.approved) {
+        /* Approved login: make sure the cloud is merged in. The boot
+           path in main.tsx usually did this already (then this is a
+           no-op); on a fresh login it runs here. When the cloud changed
+           a local value, reload once so every tab re-initializes from
+           the synced data — after the reload the boot path finds
+           nothing left to change, so it never loops. */
+        const { changedLocal } = await ensureSyncForUser(
+          supabase,
+          userId,
+          window.localStorage,
+        );
+        if (!alive) return;
+        bindSyncStatus((s) => {
+          if (alive) setSyncStatus(s);
+        });
+        if (changedLocal) {
+          window.location.reload();
+          return;
+        }
+        setAuthProfile(p);
+      } else {
+        setAuthProfile(null);
+      }
       setAuthChecked(true);
     };
     void supabase.auth
@@ -347,6 +382,9 @@ export function App() {
   }, []);
 
   const handleLogout = useCallback(async () => {
+    /* Push the last edits first, so the ~1s debounce does not leave
+       anything behind on this device when the user logs out. */
+    await getSyncEngine()?.flushAll();
     if (supabase) await supabase.auth.signOut();
     setAuthProfile(null);
   }, []);
@@ -1009,6 +1047,24 @@ export function App() {
               </button>
             )}
           </nav>
+          {syncStatus && (
+            <span
+              className={`sync-pill sync-${syncStatus}`}
+              title={
+                syncStatus === "synced"
+                  ? t("sync.synced")
+                  : syncStatus === "saving"
+                    ? t("sync.saving")
+                    : t("sync.offline")
+              }
+            >
+              {syncStatus === "synced"
+                ? t("sync.synced")
+                : syncStatus === "saving"
+                  ? t("sync.saving")
+                  : t("sync.offline")}
+            </span>
+          )}
           <LanguageSwitcher />
         </div>
       </header>

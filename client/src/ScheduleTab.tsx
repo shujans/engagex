@@ -1,8 +1,8 @@
 // Engagement Schedule tab — React port of
 // engagement-schedule-no-small-group/index.html (single-file vanilla JS
 // app). Same behaviour, same localStorage keys/shapes, same look. The
-// Small Group panel render stays commented out on exactly one line (the
-// Small Groups still count in the data/stats, exactly as in the source).
+// Small Group panel renders below the Big Group panel, exactly as in the
+// original schedule app.
 
 import { useEffect, useMemo, useState } from "react";
 import { useLang } from "./i18n";
@@ -521,7 +521,20 @@ export function ScheduleTab({
                   onChk={handleChk}
                   onRsn={handleRsn}
                 />
-                {/* <SchedulePanel kind="small" title="Small Group" names={smalls.map((g) => g.name)} ids={smalls.map((g) => g.id)} slots={data.small} sessNum={sel} nowMin={now.min} checks={checks} plan={plan} onYn={handleYn} onChk={handleChk} onRsn={handleRsn} /> */}
+                <SchedulePanel
+                  kind="small"
+                  title="Small Group"
+                  names={smalls.map((g) => g.name)}
+                  ids={smalls.map((g) => g.id)}
+                  slots={data.small}
+                  sessNum={sel}
+                  nowMin={now.min}
+                  checks={checks}
+                  plan={plan}
+                  onYn={handleYn}
+                  onChk={handleChk}
+                  onRsn={handleRsn}
+                />
               </main>
               <aside className="side" aria-label="Up next">
                 <h2 className="side-head">
