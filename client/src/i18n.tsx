@@ -1421,6 +1421,30 @@ export const STRINGS = {
     sw: "Hakuna vikundi vya Big bado. Ongeza kikundi kwanza.",
     ha: "Babu manyan ƙungiyoyi tukuna. Ƙara ƙungiya da farko.",
   },
+  "sch.distGroups": {
+    en: "Step 2 · Which groups today?",
+    bn: "ধাপ ২ · আজ কোন গ্রুপগুলোতে?",
+    zh: "第 2 步 · 今天分发到哪些群组？",
+    hi: "चरण 2 · आज किन समूहों में?",
+    sw: "Hatua ya 2 · Vikundi gani leo?",
+    ha: "Mataki na 2 · Waɗanne ƙungiyoyi yau?",
+  },
+  "sch.distPaste": {
+    en: "Step 3 · Paste your links",
+    bn: "ধাপ ৩ · তোমার লিংকগুলো পেস্ট করো",
+    zh: "第 3 步 · 粘贴你的链接",
+    hi: "चरण 3 · अपने लिंक पेस्ट करें",
+    sw: "Hatua ya 3 · Bandika viungo vyako",
+    ha: "Mataki na 3 · Manna hanyoyin haɗinka",
+  },
+  "sch.distSelectOne": {
+    en: "Select at least one group to distribute.",
+    bn: "বিতরণ করতে অন্তত একটি গ্রুপ বেছে নাও।",
+    zh: "请至少选择一个群组进行分发。",
+    hi: "वितरित करने के लिए कम से कम एक समूह चुनें।",
+    sw: "Chagua angalau kikundi kimoja ili kusambaza.",
+    ha: "Zaɓi aƙalla ƙungiya ɗaya don rarrabawa.",
+  },
 
   // ---- manage tab ----
   "m.sectionAria": {

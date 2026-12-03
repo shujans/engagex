@@ -17,6 +17,10 @@ export const LS_SCHEDULE = "engagement-schedule-v1";
 export const LS_PLAN = "engagement-plan-v1";
 export const LS_SUB = "engagement-submitted-v1";
 export const LS_PAGE = "engagement-page-v1";
+/** Distribution group selection: deselected Big group ids, per day
+    (06:00 AM boundary — same day key as the plan). No record for a
+    day means all selected. */
+export const LS_DIST_GROUPS = "engagement-dist-groups-v1";
 
 export { bigGroups, smallGroups } from "./manageLogic";
 
@@ -352,6 +356,18 @@ export function planLineKey(line: PlanLine): string {
   return "s" + line.sess + "-" + line.group;
 }
 
+/** Big groups selected for today's distribution: every Big group
+    except the deselected ids. A group added or renamed later is
+    selected by default — its id is simply not in the deselected set —
+    and a deleted group vanishes with its id. */
+export function distSelectedGroups(
+  bigs: readonly Group[],
+  deselected: readonly string[],
+): Group[] {
+  const off = new Set(deselected);
+  return bigs.filter((g) => !off.has(g.id));
+}
+
 function shuffle<T>(a: T[]): T[] {
   const arr = a.slice();
   for (let i = arr.length - 1; i > 0; i--) {
@@ -365,12 +381,13 @@ function shuffle<T>(a: T[]): T[] {
 
 /** Random Latin-rectangle plan, ported verbatim: N links use only the
     first N sessions (S1..SN) — Session 4 (12 AM) only with 4 links.
-    Every link visits every Big group exactly once per day; with N<4 a
-    link may appear in 2 groups in the same session (N sessions x G
-    groups = NG cells = NG pairs). A group with fewer sessions than the
-    session being filled simply has no cell there (e.g. no S4), so with
-    4 links one link skips that group. The first Big group stays first
-    in the column order, as before. */
+    Every link visits every group in `bigs` (the selected Big groups)
+    exactly once per day; with N<4 a link may appear in 2 groups in
+    the same session (N sessions x G groups = NG cells = NG pairs). A
+    group with fewer sessions than the session being filled simply has
+    no cell there (e.g. no S4), so with 4 links one link skips that
+    group. The first Big group stays first in the column order, as
+    before. */
 export function buildPlan(links: string[], bigs: readonly Group[]): Plan {
   const n = links.length;
   const G = bigs.length;

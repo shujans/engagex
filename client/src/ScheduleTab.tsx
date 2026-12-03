@@ -14,6 +14,7 @@ import {
   LS_PLAN,
   LS_SUB,
   LS_PAGE,
+  LS_DIST_GROUPS,
   activeSession,
   bigGroups,
   buildPlan,
@@ -22,6 +23,7 @@ import {
   dhakaKey,
   dhakaNow,
   dayStats,
+  distSelectedGroups,
   ensurePlanLines,
   fmtDur,
   fmtEngDate,
@@ -176,6 +178,26 @@ export function ScheduleTab({
   const [subStore, setSubStore] = useState<Record<string, Record<string, boolean>>>(() =>
     loadJson(LS_SUB, {}),
   );
+  /* Distribution group selection — deselected Big group ids, per day
+     (06:00 AM boundary, same day key as the plan). No record for
+     today means all selected; a group added or renamed later is
+     selected by default. */
+  const [distGroupsStore, setDistGroupsStore] = useState<Record<string, string[]>>(() =>
+    loadJson(LS_DIST_GROUPS, {}),
+  );
+  const deselectedToday: string[] = distGroupsStore[todayKey] ?? [];
+  const selectedBigs = useMemo(
+    () => distSelectedGroups(bigs, deselectedToday),
+    [bigs, deselectedToday],
+  );
+  const toggleDistGroup = (id: string) => {
+    const off = deselectedToday.includes(id)
+      ? deselectedToday.filter((x) => x !== id)
+      : [...deselectedToday, id];
+    const next = pruneDays({ ...distGroupsStore, [todayKey]: off });
+    setDistGroupsStore(next);
+    saveJson(LS_DIST_GROUPS, next);
+  };
   const [page, setPageState] = useState<"schedule" | "dist">(() => {
     const v = loadJson<string>(LS_PAGE, "schedule");
     return v === "dist" ? "dist" : "schedule";
@@ -280,7 +302,14 @@ export function ScheduleTab({
       setHint(t("sch.noBig"));
       return;
     }
-    savePlan(buildPlan(links, bigs));
+    if (!selectedBigs.length) {
+      setHint(t("sch.distSelectOne"));
+      return;
+    }
+    /* The plan is built from the SELECTED Big groups only — a muted
+       group stays out of today's plan. The plan is a frozen snapshot,
+       so changing the selection later never rewrites it. */
+    savePlan(buildPlan(links, selectedBigs));
     clearSubmitted();
     setHint("Distribution done. See below which link goes to which group and when.");
   };
@@ -559,7 +588,23 @@ export function ScheduleTab({
                   ))}
                 </span>
               </div>
-              <div className="tr-step2">Step 2 · Paste your links</div>
+              <div className="tr-step2">{t("sch.distGroups")}</div>
+              <div className="tr-groups">
+                {bigs.map((g) => {
+                  const on = !deselectedToday.includes(g.id);
+                  return (
+                    <label key={g.id} className={"tr-group-pick" + (on ? " sel" : "")}>
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={() => toggleDistGroup(g.id)}
+                      />
+                      {g.name}
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="tr-step2">{t("sch.distPaste")}</div>
               <div className="tr-fields">
                 {fields.map((v, i) => (
                   <div className="tr-field" key={i}>
@@ -576,10 +621,21 @@ export function ScheduleTab({
                 ))}
               </div>
               <div className="tr-actions">
-                <button type="button" className="tr-assign" onClick={handleDistribute}>
+                <button
+                  type="button"
+                  className="tr-assign"
+                  onClick={handleDistribute}
+                  disabled={selectedBigs.length === 0}
+                >
                   Distribute
                 </button>
-                <span className="tr-hint">{hint}</span>
+                <span className="tr-hint">
+                  {!bigs.length
+                    ? t("sch.noBig")
+                    : selectedBigs.length === 0
+                      ? t("sch.distSelectOne")
+                      : hint}
+                </span>
               </div>
               {plan && plan.links.length > 0 && (
                 <div className="tr-plan">
