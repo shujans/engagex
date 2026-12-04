@@ -119,6 +119,14 @@ export const STRINGS = {
     sw: "Viungo {n} vimepatikana",
     ha: "An sami hanyoyin haɗi {n}",
   },
+  "common.skippedEngaged": {
+    en: "{n} links were already engaged, so they were skipped.",
+    bn: "{n}টি লিংক আগেই এনগেজ করা হয়েছে, তাই বাদ দেওয়া হয়েছে।",
+    zh: "{n} 个链接之前已互动过，因此已跳过。",
+    hi: "{n} लिंक पहले ही एंगेज किए जा चुके हैं, इसलिए उन्हें छोड़ दिया गया।",
+    sw: "Viungo {n} vilikuwa vimeshirikishwa, kwa hivyo vimerukwa.",
+    ha: "An yi hulɗa da hanyoyin haɗi {n} a baya, saboda haka an tsallake su.",
+  },
   "common.clearLinks": {
     en: "Clear links",
     bn: "লিংক মুছে ফেলো",

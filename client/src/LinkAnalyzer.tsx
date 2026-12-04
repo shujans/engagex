@@ -18,6 +18,7 @@ import {
   type Analysis,
   type AnalyzerBatch,
   type EngagedEntry,
+  type LastSend,
   type ParsedLink,
   type SessionBucket,
 } from "./analyzerLogic";
@@ -123,6 +124,7 @@ export function LinkAnalyzer({
   copyText,
   toast,
   onSendToComments,
+  lastSend,
   engagedHistory,
   groups,
   onGoManage,
@@ -131,6 +133,9 @@ export function LinkAnalyzer({
   copyText: (text: string, okMsg?: string) => Promise<void>;
   toast: (msg: string) => void;
   onSendToComments: (links: ParsedLink[]) => void;
+  /** Last "Send to Comments" summary — shown as a short note under the
+      send button when some links were skipped (already engaged). */
+  lastSend: LastSend | null;
   engagedHistory: EngagedEntry[];
   /** The dynamic group list — the chips come from here, never from a
       hardcoded list. Deleting a group removes its chip; saved batches
@@ -601,6 +606,11 @@ export function LinkAnalyzer({
                 >
                   {t("a.sendToComments")}
                 </button>
+                {lastSend && lastSend.skipped > 0 && (
+                  <p className="hint">
+                    {t("common.skippedEngaged", { n: fmt(lastSend.skipped) })}
+                  </p>
+                )}
               </section>
 
               <section className="card" aria-labelledby="h-groups">

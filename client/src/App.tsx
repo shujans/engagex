@@ -21,6 +21,7 @@ import {
   pendingQueueLinks,
   queueBatch,
   type EngagedEntry,
+  type LastSend,
   type ParsedLink,
   type QueueState,
 } from "./analyzerLogic";
@@ -196,6 +197,37 @@ function persistDoneMap(m: DoneMap) {
     window.localStorage.setItem(DONE_LS, JSON.stringify(m));
   } catch {
     /* storage unavailable — marks just won't persist */
+  }
+}
+
+/* Last "Send to Comments" summary: how many links were sent vs skipped
+   (already engaged). Shown as a short note in the Analyzer and the
+   Comments tab until the next send; skipped = 0 shows nothing. */
+const LAST_SEND_LS = "xcb-last-send-v1";
+function loadLastSend(): LastSend | null {
+  try {
+    const raw = window.localStorage.getItem(LAST_SEND_LS);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const s = parsed as Record<string, unknown>;
+    if (
+      typeof s.sent !== "number" ||
+      typeof s.skipped !== "number" ||
+      typeof s.at !== "number"
+    ) {
+      return null;
+    }
+    return { sent: s.sent, skipped: s.skipped, at: s.at };
+  } catch {
+    return null;
+  }
+}
+function persistLastSend(s: LastSend) {
+  try {
+    window.localStorage.setItem(LAST_SEND_LS, JSON.stringify(s));
+  } catch {
+    /* storage unavailable — the note just won't persist */
   }
 }
 
@@ -475,6 +507,7 @@ export function App() {
   const [copiedMap, setCopiedMap] = useState<CopiedMap>(loadCopiedMap);
   const [visitedMap, setVisitedMap] = useState<VisitedMap>(loadVisitedMap);
   const [doneMap, setDoneMap] = useState<DoneMap>(loadDoneMap);
+  const [lastSend, setLastSend] = useState<LastSend | null>(loadLastSend);
 
   const setGroqKey = useCallback((v: string) => {
     setGroqKeyState(v);
@@ -781,6 +814,13 @@ export function App() {
   const handleSendToComments = useCallback(
     (cleanLinks: ParsedLink[]) => {
       const { next, added } = appendToQueue(queue, cleanLinks);
+      const summary: LastSend = {
+        sent: added,
+        skipped: cleanLinks.length - added,
+        at: Date.now(),
+      };
+      setLastSend(summary);
+      persistLastSend(summary);
       setQueue(next);
       setLinks(
         pendingQueueLinks(next)
@@ -1134,6 +1174,11 @@ export function App() {
               {t("common.clearLinks")}
             </button>
           </div>
+          {lastSend && lastSend.skipped > 0 && (
+            <p className="hint" style={{ marginTop: 4 }}>
+              {t("common.skippedEngaged", { n: fmt(lastSend.skipped) })}
+            </p>
+          )}
           <div className="row grow" style={{ marginTop: 6 }}>
             <div>
               <label className="flabel" htmlFor="tone">
@@ -1529,6 +1574,7 @@ export function App() {
             copyText={copyText}
             toast={toast}
             onSendToComments={handleSendToComments}
+            lastSend={lastSend}
             engagedHistory={engagedHistory}
             groups={groups}
             onGoManage={goManage}

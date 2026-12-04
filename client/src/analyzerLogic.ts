@@ -411,6 +411,11 @@ export function nextCopyBatch(
 
 export type QueueState = { links: ParsedLink[]; doneIds: string[] };
 
+/** Last "Send to Comments" summary: how many links were sent vs
+    skipped (already engaged). Shown as a short note in the Analyzer and
+    the Comments tab until the next send. */
+export type LastSend = { sent: number; skipped: number; at: number };
+
 export function pendingQueueLinks(q: QueueState): ParsedLink[] {
   const done = new Set(q.doneIds);
   return q.links.filter((l) => !done.has(l.id));
