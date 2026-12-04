@@ -16,6 +16,10 @@ export type { Group } from "./manageLogic";
 export const LS_SCHEDULE = "engagement-schedule-v1";
 export const LS_PLAN = "engagement-plan-v1";
 export const LS_SUB = "engagement-submitted-v1";
+/** Per-line copied state for the Distribution plan: which lines were
+    copied with the per-line copy button, per day (06:00 AM boundary,
+    same day key as the submitted state). */
+export const LS_COP = "engagement-copied-v1";
 export const LS_PAGE = "engagement-page-v1";
 /** Distribution group selection: deselected Big group ids, per day
     (06:00 AM boundary — same day key as the plan). No record for a

@@ -52,6 +52,7 @@ export const SYNC_KEYS: readonly string[] = [
   "engagement-schedule-v1",
   "engagement-plan-v1",
   "engagement-submitted-v1",
+  "engagement-copied-v1",
   "engagement-page-v1",
   "engagement-dist-groups-v1",
 ];

@@ -13,6 +13,7 @@ import {
   LS_SCHEDULE,
   LS_PLAN,
   LS_SUB,
+  LS_COP,
   LS_PAGE,
   LS_DIST_GROUPS,
   activeSession,
@@ -178,6 +179,12 @@ export function ScheduleTab({
   const [subStore, setSubStore] = useState<Record<string, Record<string, boolean>>>(() =>
     loadJson(LS_SUB, {}),
   );
+  /* Per-line copied state for the Distribution plan — same shape and
+     day key as the submitted state, so a copied line stays red until
+     the 06:00 AM rollover or a new Distribute/Clear. */
+  const [copiedStore, setCopiedStore] = useState<Record<string, Record<string, boolean>>>(() =>
+    loadJson(LS_COP, {}),
+  );
   /* Distribution group selection — deselected Big group ids, per day
      (06:00 AM boundary, same day key as the plan). No record for
      today means all selected; a group added or renamed later is
@@ -222,6 +229,7 @@ export function ScheduleTab({
   const checks: CheckMap = store[todayKey] ?? {};
   const plan: Plan | null = planStore[todayKey] ?? null;
   const submittedToday: Record<string, boolean> = subStore[todayKey] ?? {};
+  const copiedToday: Record<string, boolean> = copiedStore[todayKey] ?? {};
 
   /* Day rollover (06:00 AM): swap in the new day's checks/plan. */
   const [seenDay, setSeenDay] = useState(todayKey);
@@ -285,6 +293,21 @@ export function ScheduleTab({
     setSubStore(pruned);
     saveJson(LS_SUB, pruned);
   };
+  const clearCopied = () => {
+    const next = { ...copiedStore };
+    delete next[todayKey];
+    setCopiedStore(next);
+    saveJson(LS_COP, next);
+  };
+  const markCopied = (key: string) => {
+    const next = {
+      ...copiedStore,
+      [todayKey]: { ...(copiedStore[todayKey] ?? {}), [key]: true },
+    };
+    const pruned = pruneDays(next);
+    setCopiedStore(pruned);
+    saveJson(LS_COP, pruned);
+  };
 
   const setCount = (n: number) => {
     const c = Math.min(4, Math.max(1, n));
@@ -311,11 +334,13 @@ export function ScheduleTab({
        so changing the selection later never rewrites it. */
     savePlan(buildPlan(links, selectedBigs));
     clearSubmitted();
+    clearCopied();
     setHint("Distribution done. See below which link goes to which group and when.");
   };
   const handleClearPlan = () => {
     savePlan(null);
     clearSubmitted();
+    clearCopied();
     setHint("Cleared. Add new links.");
   };
   const handleCopyAll = () => {
@@ -324,8 +349,11 @@ export function ScheduleTab({
     setCopyAllDone(true);
     setTimeout(() => setCopyAllDone(false), 1200);
   };
-  const handleCopyOne = (url: string) => {
+  const handleCopyOne = (url: string, key: string) => {
     copyPlain(url);
+    /* Persistent red row: the line stays red until it is ticked
+       (green) or a new Distribute/Clear resets the day. */
+    markCopied(key);
     setCopiedUrl(url);
     setTimeout(() => setCopiedUrl((cur) => (cur === url ? null : cur)), 1200);
   };
@@ -669,10 +697,13 @@ export function ScheduleTab({
                         {rows.map((line) => {
                           const key = planLineKey(line);
                           const done = !!submittedToday[key];
+                          const copied = !!copiedToday[key];
                           return (
                             <div
                               key={key}
-                              className={"tr-plan-line" + (done ? " submitted" : "")}
+                              className={
+                                "tr-plan-line" + (done ? " submitted" : copied ? " copied" : "")
+                              }
                             >
                               <span className="tr-line-text">
                                 <b>{line.group}</b> == {line.time} ==&gt; {line.url}
@@ -682,7 +713,7 @@ export function ScheduleTab({
                                 className={"tr-copy-one" + (copiedUrl === line.url ? " copied" : "")}
                                 title="Copy link"
                                 disabled={done}
-                                onClick={() => handleCopyOne(line.url)}
+                                onClick={() => handleCopyOne(line.url, key)}
                               >
                                 {COPY_SVG}
                               </button>
