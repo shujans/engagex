@@ -170,6 +170,35 @@ function persistVisitedMap(m: VisitedMap) {
   }
 }
 
+/* Done marks persist across reloads, keyed by tweet id. EXPLICIT only:
+   the user taps "শেষ করো" after engaging on X. Visiting a link or
+   copying its comment never sets it — a visited-but-not-engaged link is
+   exactly the mistake case the undo exists for. Tap again to revert. */
+const DONE_LS = "xcb-done";
+type DoneMap = Record<string, boolean>;
+function loadDoneMap(): DoneMap {
+  try {
+    const raw = window.localStorage.getItem(DONE_LS);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: DoneMap = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (v === true) out[k] = true;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+function persistDoneMap(m: DoneMap) {
+  try {
+    window.localStorage.setItem(DONE_LS, JSON.stringify(m));
+  } catch {
+    /* storage unavailable — marks just won't persist */
+  }
+}
+
 /* Comment queue: clean links sent from the Analyzer, processed 20 at a
    time. doneIds survive a reload; a generated-but-not-Next-ed batch
    returns to pending on reload because its ids are not in doneIds — the
@@ -445,6 +474,7 @@ export function App() {
   }, []);
   const [copiedMap, setCopiedMap] = useState<CopiedMap>(loadCopiedMap);
   const [visitedMap, setVisitedMap] = useState<VisitedMap>(loadVisitedMap);
+  const [doneMap, setDoneMap] = useState<DoneMap>(loadDoneMap);
 
   const setGroqKey = useCallback((v: string) => {
     setGroqKeyState(v);
@@ -478,6 +508,16 @@ export function App() {
       if (prev[id]) return prev;
       const next = { ...prev, [id]: true };
       persistVisitedMap(next);
+      return next;
+    });
+  }, []);
+  const toggleDone = useCallback((id: string) => {
+    if (!id || id === "raw") return;
+    setDoneMap((prev) => {
+      const next = { ...prev };
+      if (next[id]) delete next[id];
+      else next[id] = true;
+      persistDoneMap(next);
       return next;
     });
   }, []);
@@ -1365,12 +1405,14 @@ export function App() {
                 key={item.uid}
                 item={item}
                 visited={!!visitedMap[item.id]}
+                done={!!doneMap[item.id]}
                 customProviders={customProviders}
                 onVisit={() => markVisited(item.id)}
                 onCopy={() => handleCopy(item)}
                 onRegen={() => handleRegen(item)}
                 onRetry={() => handleRetry(item)}
                 onManual={(text) => handleManual(item, text)}
+                onToggleDone={() => toggleDone(item.id)}
               />
             ))
           )}
@@ -1546,33 +1588,38 @@ function Badge({ item }: { item: Item }) {
 function ResultCard({
   item,
   visited,
+  done,
   customProviders,
   onVisit,
   onCopy,
   onRegen,
   onRetry,
   onManual,
+  onToggleDone,
 }: {
   item: Item;
   visited: boolean;
+  done: boolean;
   customProviders: CustomProvider[];
   onVisit: () => void;
   onCopy: () => void;
   onRegen: () => void;
   onRetry: () => void;
   onManual: (text: string) => void;
+  onToggleDone: () => void;
 }) {
   const { t } = useLang();
   const [manualText, setManualText] = useState("");
 
   return (
-    <article className={"item" + (item.copied ? " copied" : "")}>
+    <article className={"item" + (item.copied ? " copied" : "") + (done ? " done" : "")}>
       <div className="item-top">
         <div className="author">
           {item.authorName} <span className="handle">@{item.authorHandle}</span>
         </div>
         <div className="row" style={{ gap: 6 }}>
           {item.copied && <span className="badge copied">{t("common.copiedMark")}</span>}
+          {done && <span className="badge done">{t("rc.done")}</span>}
           <Badge item={item} />
         </div>
       </div>
@@ -1678,6 +1725,9 @@ function ResultCard({
             {t("rc.openPost")}
           </a>
           {visited && <span className="visited-mark">{t("rc.seen")}</span>}
+          <button className="btn small" type="button" onClick={onToggleDone}>
+            {done ? t("rc.undoDone") : t("rc.markDone")}
+          </button>
         </div>
       )}
     </article>

@@ -40,6 +40,7 @@ export const SYNC_KEYS: readonly string[] = [
   "xcb-copy-state",
   "xcb-copied",
   "xcb-visited",
+  "xcb-done",
   "xcb-engaged-history",
   "xcb-custom-providers-v1",
   "xcb-provider",

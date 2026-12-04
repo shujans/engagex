@@ -1079,6 +1079,30 @@ export const STRINGS = {
     sw: "Imeonekana ✓",
     ha: "An gani ✓",
   },
+  "rc.done": {
+    en: "Done ✓",
+    bn: "শেষ ✓",
+    zh: "已完成 ✓",
+    hi: "हो गया ✓",
+    sw: "Imekamilika ✓",
+    ha: "An gama ✓",
+  },
+  "rc.markDone": {
+    en: "Mark done",
+    bn: "শেষ করো",
+    zh: "标记完成",
+    hi: "पूर्ण करें",
+    sw: "Kamilisha",
+    ha: "Gama",
+  },
+  "rc.undoDone": {
+    en: "Undo",
+    bn: "ফেরত নাও",
+    zh: "撤销",
+    hi: "वापस लें",
+    sw: "Rudisha",
+    ha: "Mayar",
+  },
 
   // ---- session time labels (pipe-separated S1|S2|S3|S4) ----
   "s.times": {

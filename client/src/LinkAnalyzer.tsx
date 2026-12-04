@@ -7,7 +7,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { sessionDefs, useLang, type Language } from "./i18n";
 import {
-  analyzeBatches,
   analyzeSession,
   computeEngagementStats,
   currentSessionId,
@@ -73,26 +72,43 @@ function persistBatches(b: AnalyzerBatch[]) {
   }
 }
 
-/* Copy tracking: status ids copied from the clean list (Copy 10/20/30).
-   Copy All never touches this set. Stale ids (no longer in the clean
-   list) are ignored at render time. */
+/* Copy tracking is PER SESSION (Copy 10/20/30): each session has its
+   own pointer into its own clean list, so finishing S1 never carries a
+   half-used pointer into S2 — the pointer resets with the session.
+   Stored as { S1: [ids...], S2: [...] }. Old flat arrays (pre
+   per-session) are read as the current session's pointer. Copy All
+   never touches this map. Stale ids (no longer in the clean list) are
+   ignored at render time. */
 const COPY_LS = "xcb-copy-state";
+type CopyStateMap = Record<string, string[]>;
 
-function loadCopiedIds(): string[] {
+function loadCopiedMap(): CopyStateMap {
   try {
     const raw = window.localStorage.getItem(COPY_LS);
-    if (!raw) return [];
+    if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter((x): x is string => typeof x === "string");
+    if (Array.isArray(parsed)) {
+      const ids = parsed.filter((x): x is string => typeof x === "string");
+      return ids.length ? { [currentSessionId(new Date())]: ids } : {};
+    }
+    if (parsed && typeof parsed === "object") {
+      const out: CopyStateMap = {};
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (Array.isArray(v)) {
+          out[k] = v.filter((x): x is string => typeof x === "string");
+        }
+      }
+      return out;
+    }
+    return {};
   } catch {
-    return [];
+    return {};
   }
 }
 
-function persistCopiedIds(ids: string[]) {
+function persistCopiedMap(m: CopyStateMap) {
   try {
-    window.localStorage.setItem(COPY_LS, JSON.stringify(ids));
+    window.localStorage.setItem(COPY_LS, JSON.stringify(m));
   } catch {
     /* storage unavailable — copy marks just won't persist */
   }
@@ -133,7 +149,7 @@ export function LinkAnalyzer({
   const [groupSel, setGroupSel] = useState(groups[0]?.name ?? CUSTOM);
   const [customGroup, setCustomGroup] = useState("");
   const [paste, setPaste] = useState("");
-  const [copiedIds, setCopiedIdsState] = useState<string[]>(loadCopiedIds);
+  const [copiedMap, setCopiedMapState] = useState<CopyStateMap>(loadCopiedMap);
 
   /* The selected group was deleted in the Manage tab — fall back to the
      first remaining group instead of pointing at a missing entry. */
@@ -144,13 +160,8 @@ export function LinkAnalyzer({
   }, [groups, groupSel]);
   // Restored batches re-analyze automatically on load; any batch change
   // invalidates the snapshot until "{t("a.analyze")}" is pressed again.
-  const [analysis, setAnalysis] = useState<Analysis | null>(() => {
-    const b = loadBatches();
-    return b.length ? analyzeBatches(b, excludeUsername, lang) : null;
-  });
-  // The batches the snapshot above was computed from — the per-session
-  // stats in the results block come from these, so the stats always
-  // match the clean list, groups and overlap shown below them.
+  // The results block below renders only the CURRENT session's analysis
+  // (derived from these batches) — finished sessions live in history.
   const [analyzedBatches, setAnalyzedBatches] = useState<AnalyzerBatch[] | null>(() => {
     const b = loadBatches();
     return b.length ? b : null;
@@ -164,12 +175,51 @@ export function LinkAnalyzer({
     return () => window.clearInterval(id);
   }, []);
 
+  // The current session (Asia/Dhaka) — everything in the results block
+  // below is this session only: finished sessions live in history.
+  const now = new Date();
+  const currentSession = currentSessionId(now);
+  // This session's copy pointer, from the per-session map.
+  const copiedIds = copiedMap[currentSession] ?? [];
+
+  // Per-session view: the stats block counts only the CURRENT session,
+  // and a batch leaves the active chips for the history section once
+  // its session has ended. History is derived from the saved batches —
+  // no new storage needed. These memos sit above the handlers that
+  // read currentAnalysis during render (TDZ otherwise).
+  const activeBatches = useMemo(
+    () => batches.filter((b) => !isSessionEnded(b.session, now)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [batches, nowTick],
+  );
+  const historyBatches = useMemo(
+    () => batches.filter((b) => isSessionEnded(b.session, now)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [batches, nowTick],
+  );
+  const currentAnalysis = useMemo(
+    () =>
+      analyzedBatches
+        ? analyzeSession(analyzedBatches, currentSession, excludeUsername, lang)
+        : null,
+    [analyzedBatches, currentSession, excludeUsername, lang],
+  );
+  const historyAnalyses = useMemo(() => {
+    const out = new Map<string, Analysis>();
+    for (const s of ["S1", "S2", "S3", "S4"] as const) {
+      if (historyBatches.some((b) => b.session === s)) {
+        out.set(s, analyzeSession(batches, s, excludeUsername, lang));
+      }
+    }
+    return out;
+  }, [batches, historyBatches, excludeUsername, lang]);
+  const daySummary = useMemo(() => daySessionSummary(batches), [batches]);
+
   const liveCount = parseOccurrences(paste).links.length;
 
   const updateBatches = (next: AnalyzerBatch[]) => {
     setBatches(next);
     persistBatches(next);
-    setAnalysis(null);
     setAnalyzedBatches(null);
   };
 
@@ -212,17 +262,16 @@ export function LinkAnalyzer({
 
   const handleAnalyze = () => {
     if (!batches.length) return;
-    const a = analyzeBatches(batches, excludeUsername, lang);
-    setAnalysis(a);
     setAnalyzedBatches([...batches]);
-    toast(t("a.toastAnalyzed", { n: fmt(a.unique) }));
+    const ca = analyzeSession(batches, currentSession, excludeUsername, lang);
+    toast(t("a.toastAnalyzed", { n: fmt(ca.unique) }));
   };
 
   const copyClean = () => {
-    if (!analysis) return;
+    if (!currentAnalysis) return;
     void copyText(
-      analysis.cleanLinks.map((l) => l.url).join("\n"),
-      t("a.toastCleanCopied", { n: fmt(analysis.cleanLinks.length) }),
+      currentAnalysis.cleanLinks.map((l) => l.url).join("\n"),
+      t("a.toastCleanCopied", { n: fmt(currentAnalysis.cleanLinks.length) }),
     );
   };
 
@@ -231,19 +280,22 @@ export function LinkAnalyzer({
      then Copy 20 means the next copy starts at link 31. Copy All never
      moves the pointer. */
   const copiedSet = new Set(copiedIds);
-  const copiedCount = analysis
-    ? analysis.cleanLinks.filter((l) => copiedSet.has(l.id)).length
+  const copiedCount = currentAnalysis
+    ? currentAnalysis.cleanLinks.filter((l) => copiedSet.has(l.id)).length
     : 0;
 
   const saveCopiedIds = (ids: string[]) => {
-    setCopiedIdsState(ids);
-    persistCopiedIds(ids);
+    setCopiedMapState((prev) => {
+      const next = { ...prev, [currentSession]: ids };
+      persistCopiedMap(next);
+      return next;
+    });
   };
 
   const copyNext = async (n: number) => {
-    if (!analysis) return;
+    if (!currentAnalysis) return;
     const { batch, newCopiedIds, allCopied } = nextCopyBatch(
-      analysis.cleanLinks,
+      currentAnalysis.cleanLinks,
       copiedSet,
       n,
     );
@@ -254,7 +306,7 @@ export function LinkAnalyzer({
     await copyText(
       batch.map((l) => l.url).join("\n"),
       allCopied
-        ? t("a.toastAllDone", { n: fmt(analysis.cleanLinks.length) })
+        ? t("a.toastAllDone", { n: fmt(currentAnalysis.cleanLinks.length) })
         : t("a.toastBatchCopied", { n: fmt(batch.length) }),
     );
     saveCopiedIds(newCopiedIds);
@@ -266,15 +318,15 @@ export function LinkAnalyzer({
   };
 
   const handleSendToComments = () => {
-    if (!analysis || analysis.cleanLinks.length === 0) return;
-    onSendToComments(analysis.cleanLinks);
+    if (!currentAnalysis || currentAnalysis.cleanLinks.length === 0) return;
+    onSendToComments(currentAnalysis.cleanLinks);
   };
 
-  const maxPasted = analysis
-    ? Math.max(...analysis.groupStats.map((g) => g.pasted), 1)
+  const maxPasted = currentAnalysis
+    ? Math.max(...currentAnalysis.groupStats.map((g) => g.pasted), 1)
     : 1;
-  const maxOverlap = analysis
-    ? Math.max(...analysis.overlaps.map((o) => o.count), 1)
+  const maxOverlap = currentAnalysis
+    ? Math.max(...currentAnalysis.overlaps.map((o) => o.count), 1)
     : 1;
 
   // Engagement history — today / last 7 days / this calendar month.
@@ -283,40 +335,6 @@ export function LinkAnalyzer({
     () => new Map(sessionDefs(lang).map((d) => [d.name, d.time])),
     [lang],
   );
-
-  // Per-session view: the stats block counts only the CURRENT session,
-  // and a batch leaves the active chips for the history section once
-  // its session has ended. History is derived from the saved batches —
-  // no new storage needed.
-  const now = new Date();
-  const currentSession = currentSessionId(now);
-  const activeBatches = useMemo(
-    () => batches.filter((b) => !isSessionEnded(b.session, now)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [batches, nowTick],
-  );
-  const historyBatches = useMemo(
-    () => batches.filter((b) => isSessionEnded(b.session, now)),
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-    [batches, nowTick],
-  );
-  const currentAnalysis = useMemo(
-    () =>
-      analyzedBatches
-        ? analyzeSession(analyzedBatches, currentSession, excludeUsername, lang)
-        : null,
-    [analyzedBatches, currentSession, excludeUsername, lang],
-  );
-  const historyAnalyses = useMemo(() => {
-    const out = new Map<string, Analysis>();
-    for (const s of ["S1", "S2", "S3", "S4"] as const) {
-      if (historyBatches.some((b) => b.session === s)) {
-        out.set(s, analyzeSession(batches, s, excludeUsername, lang));
-      }
-    }
-    return out;
-  }, [batches, historyBatches, excludeUsername, lang]);
-  const daySummary = useMemo(() => daySessionSummary(batches), [batches]);
 
   return (
     <>
@@ -473,7 +491,7 @@ export function LinkAnalyzer({
         </div>
       </section>
 
-      {analysis && currentAnalysis && (
+      {currentAnalysis && (
         <>
           <p className="sub" style={{ marginBottom: 10 }}>
             {t("a.currentSession")}: <b>{sessionLabel(currentSession, lang)}</b>
@@ -509,16 +527,16 @@ export function LinkAnalyzer({
             <div className="an-main">
               <section className="card" aria-labelledby="h-clean">
                 <div className="an-head">
-                  <h2 id="h-clean">{t("a.cleanTitle", { n: fmt(analysis.cleanLinks.length) })}</h2>
+                  <h2 id="h-clean">{t("a.cleanTitle", { n: fmt(currentAnalysis.cleanLinks.length) })}</h2>
                   <button className="btn small" type="button" onClick={copyClean}>
                     {t("a.copyClean")}
                   </button>
                 </div>
-                {analysis.ownRemoved > 0 && excludeUsername && (
+                {currentAnalysis.ownRemoved > 0 && excludeUsername && (
                   <p className="sub">
                     {t("a.ownRemoved", {
                       user: normalizeUsername(excludeUsername),
-                      n: fmt(analysis.ownRemoved),
+                      n: fmt(currentAnalysis.ownRemoved),
                     })}
                   </p>
                 )}
@@ -543,14 +561,14 @@ export function LinkAnalyzer({
                   <span>
                     {t("a.copyProgress", {
                       a: fmt(copiedCount),
-                      b: fmt(analysis.cleanLinks.length),
-                      c: fmt(analysis.cleanLinks.length - copiedCount),
+                      b: fmt(currentAnalysis.cleanLinks.length),
+                      c: fmt(currentAnalysis.cleanLinks.length - copiedCount),
                     })}
                   </span>
                   <span>
                     {fmt(
-                      analysis.cleanLinks.length > 0
-                        ? Math.round((copiedCount / analysis.cleanLinks.length) * 100)
+                      currentAnalysis.cleanLinks.length > 0
+                        ? Math.round((copiedCount / currentAnalysis.cleanLinks.length) * 100)
                         : 0,
                     )}
                     %
@@ -560,14 +578,14 @@ export function LinkAnalyzer({
                   <i
                     style={{
                       width:
-                        (analysis.cleanLinks.length > 0
-                          ? (copiedCount / analysis.cleanLinks.length) * 100
+                        (currentAnalysis.cleanLinks.length > 0
+                          ? (copiedCount / currentAnalysis.cleanLinks.length) * 100
                           : 0) + "%",
                     }}
                   />
                 </div>
                 <div className="an-clean-list">
-                  {analysis.cleanLinks.map((l) => (
+                  {currentAnalysis.cleanLinks.map((l) => (
                     <div className="an-clean-row" key={l.id}>
                       <span className="mono">{l.url}</span>
                       {copiedSet.has(l.id) && (
@@ -587,7 +605,7 @@ export function LinkAnalyzer({
 
               <section className="card" aria-labelledby="h-groups">
                 <h2 id="h-groups">{t("a.groupsTitle")}</h2>
-                {analysis.groupStats.map((g) => (
+                {currentAnalysis.groupStats.map((g) => (
                   <div className="an-grow" key={g.group}>
                     <div className="an-grow-top">
                       <b>{g.group}</b>
@@ -604,12 +622,12 @@ export function LinkAnalyzer({
 
               <section className="card" aria-labelledby="h-overlap">
                 <h2 id="h-overlap">{t("a.overlapTitle")}</h2>
-                {analysis.overlaps.length === 0 ? (
+                {currentAnalysis.overlaps.length === 0 ? (
                   <p className="sub" style={{ marginBottom: 0 }}>
                     {t("a.noOverlap")}
                   </p>
                 ) : (
-                  analysis.overlaps.map((o) => (
+                  currentAnalysis.overlaps.map((o) => (
                     <div className="an-grow" key={o.a + " × " + o.b}>
                       <div className="an-grow-top">
                         <b>
@@ -630,7 +648,7 @@ export function LinkAnalyzer({
                   {t("a.daySchedule")}
                 </h2>
                 <div className="an-sessions">
-                  {analysis.sessions.map((s) => (
+                  {currentAnalysis.sessions.map((s) => (
                     <div className="card an-session" key={s.name}>
                       <div className="an-head">
                         <h3>
@@ -652,7 +670,7 @@ export function LinkAnalyzer({
                 </button>
               </div>
               <div className="an-rows">
-                {analysis.linkRows.map((r) => (
+                {currentAnalysis.linkRows.map((r) => (
                   <div className={"an-row" + (r.count > 1 ? " dup" : "")} key={r.id} title={r.url}>
                     <span className="an-row-label">
                       @{r.user} · …{r.id.slice(-6)}
