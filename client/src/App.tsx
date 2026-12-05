@@ -13,19 +13,24 @@
 // "দেখা হয়েছে ✓" state across a reload. Nothing is posted to
 // X from here — the user copies each comment and posts it manually.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api } from "./api";
 import {
   appendToQueue,
+  completeGroups,
+  currentSessionId,
   markQueueBatchDone,
+  minutesUntilNextSession,
   pendingQueueLinks,
   queueBatch,
+  type AnalyzerBatch,
   type EngagedEntry,
   type LastSend,
   type ParsedLink,
   type QueueState,
+  type SessionId,
 } from "./analyzerLogic";
-import { LinkAnalyzer } from "./LinkAnalyzer";
+import { LinkAnalyzer, loadBatches } from "./LinkAnalyzer";
 import { AuthPage } from "./AuthPage";
 import { fetchProfile, isSupabaseConfigured, supabase } from "./supabaseClient";
 import type { AuthProfile } from "./authLogic";
@@ -231,6 +236,80 @@ function persistLastSend(s: LastSend) {
   }
 }
 
+/* Session-end leftover prompt: which rollover was already asked about,
+   as the ended session id + Dhaka date — so a reload never re-asks the
+   same rollover. Recorded when the modal is SHOWN, not when answered,
+   so dismissing it (outside click / Escape) also counts as asked. */
+const LEFTOVER_PROMPTED_LS = "xcb-leftover-v1";
+type LeftoverPrompted = { ended: string; date: string };
+function loadLeftoverPrompted(): LeftoverPrompted | null {
+  try {
+    const raw = window.localStorage.getItem(LEFTOVER_PROMPTED_LS);
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    const r = parsed as Record<string, unknown>;
+    if (typeof r.ended !== "string" || typeof r.date !== "string") return null;
+    return { ended: r.ended, date: r.date };
+  } catch {
+    return null;
+  }
+}
+function persistLeftoverPrompted(r: LeftoverPrompted) {
+  try {
+    window.localStorage.setItem(LEFTOVER_PROMPTED_LS, JSON.stringify(r));
+  } catch {
+    /* storage unavailable — the prompt may repeat after a reload */
+  }
+}
+
+/** Dhaka calendar date (YYYY-MM-DD) for the given moment. */
+function dhakaDateStr(now: Date): string {
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(now);
+}
+
+/* Group-complete notes: {group, session, at} for groups whose queued
+   links are all engaged. Rebuilt by the recompute effect from the live
+   queue + Done map + analyzer batches — a group that gains a pending
+   link loses its record, and only current-session records are shown. */
+const GROUP_DONE_LS = "xcb-group-done-v1";
+type GroupDoneRecord = { group: string; session: string; at: number };
+function loadGroupDone(): GroupDoneRecord[] {
+  try {
+    const raw = window.localStorage.getItem(GROUP_DONE_LS);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: GroupDoneRecord[] = [];
+    for (const r of parsed as unknown[]) {
+      if (!r || typeof r !== "object") continue;
+      const rr = r as Record<string, unknown>;
+      if (
+        typeof rr.group === "string" &&
+        typeof rr.session === "string" &&
+        typeof rr.at === "number"
+      ) {
+        out.push({ group: rr.group, session: rr.session, at: rr.at });
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+function persistGroupDone(r: GroupDoneRecord[]) {
+  try {
+    window.localStorage.setItem(GROUP_DONE_LS, JSON.stringify(r));
+  } catch {
+    /* storage unavailable — the notes just won't persist */
+  }
+}
+
 /* Comment queue: clean links sent from the Analyzer, processed 20 at a
    time. doneIds survive a reload; a generated-but-not-Next-ed batch
    returns to pending on reload because its ids are not in doneIds — the
@@ -321,12 +400,6 @@ type Item = {
   failKind: FailKind;
   working: boolean;
 };
-
-type HistoryEntry = { comment: string; forPost: string };
-
-function wordCount(s: string): number {
-  return s ? s.split(" ").filter(Boolean).length : 0;
-}
 
 function parseLinks(text: string): { user: string; id: string; url: string }[] {
   const found: { user: string; id: string; url: string }[] = [];
@@ -508,6 +581,13 @@ export function App() {
   const [visitedMap, setVisitedMap] = useState<VisitedMap>(loadVisitedMap);
   const [doneMap, setDoneMap] = useState<DoneMap>(loadDoneMap);
   const [lastSend, setLastSend] = useState<LastSend | null>(loadLastSend);
+  /* Session-end leftover prompt: {n} pending links + minutes until the
+     next session start, at the moment the rollover was detected. */
+  const [leftover, setLeftover] = useState<{ n: number; minutes: number } | null>(null);
+  /* Group-complete notes + a 60s clock tick (re-renders keep the
+     current-session filter fresh after a rollover). */
+  const [groupDone, setGroupDone] = useState<GroupDoneRecord[]>(loadGroupDone);
+  const [nowTick, setNowTick] = useState(0);
 
   const setGroqKey = useCallback((v: string) => {
     setGroqKeyState(v);
@@ -582,7 +662,6 @@ export function App() {
 
   const [rawText, setRawText] = useState("");
   const [items, setItems] = useState<Item[]>([]);
-  const [history, setHistory] = useState<HistoryEntry[]>([]);
   const [busy, setBusy] = useState(false);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
   const [toastMsg, setToastMsg] = useState("");
@@ -625,6 +704,75 @@ export function App() {
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const itemsRef = useRef<Item[]>([]);
   itemsRef.current = items;
+
+  /* Rollover detection reads the live queue, so it goes through a ref
+     (the 60s interval is created once). */
+  const queueRef = useRef(queue);
+  queueRef.current = queue;
+  const lastSessionRef = useRef<SessionId>(currentSessionId(new Date()));
+
+  /* Session-end leftover prompt: every 60s, check whether the current
+     session changed (rollover). If the finished session still has
+     pending queue links, ask once whether to keep or delete them.
+     Dismissing without choosing keeps them (safe default). */
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNowTick((x) => x + 1);
+      const now = new Date();
+      const cur = currentSessionId(now);
+      const prev = lastSessionRef.current;
+      if (cur === prev) return;
+      lastSessionRef.current = cur;
+      const pending = pendingQueueLinks(queueRef.current).length;
+      if (pending === 0) return;
+      const date = dhakaDateStr(now);
+      const rec = loadLeftoverPrompted();
+      if (rec && rec.ended === prev && rec.date === date) return;
+      persistLeftoverPrompted({ ended: prev, date });
+      setLeftover({ n: pending, minutes: minutesUntilNextSession(now) });
+    }, 60000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  /* Group-complete recompute: after every engagement action (Next 20,
+     Done toggle), after every send (queue change), on load, and once a
+     minute — rebuild the completion records from the live queue + Done
+     map + analyzer batches. A group that gains a pending link loses
+     its record; a group that completes gains one (current session). */
+  useEffect(() => {
+    const session = currentSessionId(new Date());
+    const complete = completeGroups(queue, doneMap, loadBatches());
+    const prevByGroup = new Map(groupDone.map((r) => [r.group, r]));
+    const next: GroupDoneRecord[] = [];
+    for (const g of complete) {
+      const ex = prevByGroup.get(g);
+      if (ex && ex.session === session) next.push(ex);
+      else next.push({ group: g, session, at: Date.now() });
+    }
+    const same =
+      next.length === groupDone.length &&
+      next.every(
+        (r, i) =>
+          r.group === groupDone[i]?.group &&
+          r.session === groupDone[i]?.session &&
+          r.at === groupDone[i]?.at,
+      );
+    if (same) return;
+    persistGroupDone(next);
+    setGroupDone(next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [queue, doneMap, nowTick]);
+
+  /* Escape dismisses the leftover prompt — the safe default is KEEP, so
+     dismissing just closes it. */
+  useEffect(() => {
+    if (!leftover) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLeftover(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [leftover]);
 
   const toast = useCallback((msg: string) => {
     setToastMsg(msg);
@@ -885,6 +1033,19 @@ export function App() {
     toast(t("t.queueCleared"));
   };
 
+  /* Leftover prompt answers. KEEP does nothing — the links stay in the
+     box and the queue. DELETE removes only the pending links (engaged
+     ones stay marked done, so they never re-queue) and clears the box. */
+  const handleLeftoverKeep = useCallback(() => setLeftover(null), []);
+  const handleLeftoverDelete = useCallback(() => {
+    setQueue({
+      links: queue.links.filter((l) => queue.doneIds.includes(l.id)),
+      doneIds: queue.doneIds,
+    });
+    setLinks("");
+    setLeftover(null);
+  }, [queue, setQueue]);
+
   const handleExitQueue = () => {
     if (
       !window.confirm(t("t.exitQueueConfirm"))
@@ -935,10 +1096,6 @@ export function App() {
     await copyText(item.comment);
     patchItem(item.uid, { copied: true });
     markCopied(item.id, item.comment);
-    setHistory((prev) => [
-      ...prev,
-      { comment: item.comment, forPost: t("c.forPost", { handle: item.authorHandle || item.user }) },
-    ]);
   };
 
   const handleRegen = async (item: Item) => {
@@ -1009,21 +1166,70 @@ export function App() {
     await copyText(ready.map((i) => i.comment).join("\n"), t("t.copyAllDone", { n: fmt(ready.length) }));
     setItems((prev) => prev.map((i) => (i.state === "ready" ? { ...i, copied: true } : i)));
     ready.forEach((i) => markCopied(i.id, i.comment));
-    setHistory((prev) => [
-      ...prev,
-      ...ready.map((i) => ({
-        comment: i.comment,
-        forPost: t("c.forPost", { handle: i.authorHandle || i.user }),
-      })),
-    ]);
   };
 
+  /* The reset also clears the visited marks (and their red cards) —
+     the same button that clears the copied marks. */
   const handleResetCopied = () => {
     setCopiedMap({});
     persistCopiedMap({});
+    setVisitedMap({});
+    persistVisitedMap({});
     setItems((prev) => prev.map((i) => ({ ...i, copied: false })));
     toast(t("t.copiedMarksCleared"));
   };
+
+  /* Group-complete note placement (current session only). For each
+     completed group: if one of its cards is in the current view, the
+     note goes under that group's LAST card; otherwise it goes above
+     the results area so the completion stays visible. */
+  const groupNotes = useMemo(() => {
+    const session = currentSessionId(new Date());
+    const visible = groupDone.filter((r) => r.session === session);
+    const member = new Map<string, Set<string>>();
+    for (const b of loadBatches()) {
+      for (const l of b.links) {
+        let s = member.get(l.id);
+        if (!s) {
+          s = new Set<string>();
+          member.set(l.id, s);
+        }
+        s.add(b.group);
+      }
+    }
+    const groupQueueIds = new Map<string, Set<string>>();
+    for (const l of queue.links) {
+      const gs = member.get(l.id);
+      if (!gs) continue;
+      for (const g of gs) {
+        let s = groupQueueIds.get(g);
+        if (!s) {
+          s = new Set<string>();
+          groupQueueIds.set(g, s);
+        }
+        s.add(l.id);
+      }
+    }
+    const inline = new Map<number, string[]>();
+    const above: string[] = [];
+    for (const r of visible) {
+      const ids = groupQueueIds.get(r.group);
+      if (!ids || ids.size === 0) continue;
+      let lastIdx = -1;
+      items.forEach((it, i) => {
+        if (ids.has(it.id)) lastIdx = i;
+      });
+      if (lastIdx === -1) {
+        above.push(r.group);
+      } else {
+        const uid = items[lastIdx].uid;
+        const arr = inline.get(uid) ?? [];
+        arr.push(r.group);
+        inline.set(uid, arr);
+      }
+    }
+    return { inline, above };
+  }, [items, queue, groupDone, nowTick]);
 
   /* ---------------- derived stats ---------------- */
 
@@ -1410,6 +1616,16 @@ export function App() {
           </div>
         </div>
 
+        {groupNotes.above.length > 0 && (
+          <div className="group-done-notes above">
+            {groupNotes.above.map((g) => (
+              <div key={g} className="group-done-note">
+                {t("groupDone.msg", { group: g })}
+              </div>
+            ))}
+          </div>
+        )}
+
         <div className="results-head">
           <h2>{t("c.resultsTitle")}</h2>
           <div className="row">
@@ -1420,7 +1636,7 @@ export function App() {
               className="btn small"
               type="button"
               onClick={handleResetCopied}
-              disabled={copiedCount === 0 && Object.keys(copiedMap).length === 0}
+              disabled={copiedCount === 0 && Object.keys(copiedMap).length === 0 && Object.keys(visitedMap).length === 0}
             >
               {t("c.clearCopied")}
             </button>
@@ -1445,21 +1661,34 @@ export function App() {
               {t("c.emptyBody")}
             </div>
           ) : (
-            items.map((item) => (
-              <ResultCard
-                key={item.uid}
-                item={item}
-                visited={!!visitedMap[item.id]}
-                done={!!doneMap[item.id]}
-                customProviders={customProviders}
-                onVisit={() => markVisited(item.id)}
-                onCopy={() => handleCopy(item)}
-                onRegen={() => handleRegen(item)}
-                onRetry={() => handleRetry(item)}
-                onManual={(text) => handleManual(item, text)}
-                onToggleDone={() => toggleDone(item.id)}
-              />
-            ))
+            items.map((item) => {
+              const notes = groupNotes.inline.get(item.uid) ?? [];
+              return (
+                <Fragment key={item.uid}>
+                  <ResultCard
+                    item={item}
+                    visited={!!visitedMap[item.id]}
+                    done={!!doneMap[item.id]}
+                    customProviders={customProviders}
+                    onVisit={() => markVisited(item.id)}
+                    onCopy={() => handleCopy(item)}
+                    onRegen={() => handleRegen(item)}
+                    onRetry={() => handleRetry(item)}
+                    onManual={(text) => handleManual(item, text)}
+                    onToggleDone={() => toggleDone(item.id)}
+                  />
+                  {notes.length > 0 && (
+                    <div className="group-done-notes">
+                      {notes.map((g) => (
+                        <div key={g} className="group-done-note">
+                          {t("groupDone.msg", { group: g })}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </Fragment>
+              );
+            })
           )}
         </div>
 
@@ -1542,30 +1771,6 @@ export function App() {
           </div>
         </div>
 
-        <section className="history" aria-labelledby="h-history">
-          <h2 id="h-history">{t("c.historyTitle")}</h2>
-          <div>
-            {history.length === 0 ? (
-              <div className="hist-empty">{t("c.historyEmpty")}</div>
-            ) : (
-              [...history].reverse().map((h, idx) => (
-                <div className="hist-item" key={idx}>
-                  <span className="hc">{h.comment}</span>
-                  <button
-                    className="btn small"
-                    type="button"
-                    onClick={() => copyText(h.comment, t("c.copyAgainDone"))}
-                  >
-                    {t("c.copyAgain")}
-                  </button>
-                  <span className="hs">
-                    {t("c.historyMeta", { n: fmt(wordCount(h.comment)), x: h.forPost })}
-                  </span>
-                </div>
-              ))
-            )}
-          </div>
-        </section>
           </>
         )}
 
@@ -1613,6 +1818,34 @@ export function App() {
       <div className={"toast" + (toastShow ? " show" : "")} role="status">
         {toastMsg}
       </div>
+      {leftover && (
+        <div className="auth-pop-overlay" onClick={() => setLeftover(null)}>
+          <div
+            className="auth-pop"
+            role="dialog"
+            aria-modal="true"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <p>
+              {t("leftover.msg", {
+                n: fmt(leftover.n),
+                when:
+                  leftover.minutes < 60
+                    ? t("leftover.minutes", { m: fmt(leftover.minutes) })
+                    : t("leftover.hours", { h: fmt(Math.round(leftover.minutes / 60)) }),
+              })}
+            </p>
+            <div className="row" style={{ gap: 8, marginTop: 16 }}>
+              <button className="btn primary" type="button" onClick={handleLeftoverKeep}>
+                {t("leftover.keep")}
+              </button>
+              <button className="btn" type="button" onClick={handleLeftoverDelete}>
+                {t("leftover.delete")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -1658,7 +1891,14 @@ function ResultCard({
   const [manualText, setManualText] = useState("");
 
   return (
-    <article className={"item" + (item.copied ? " copied" : "") + (done ? " done" : "")}>
+    <article
+      className={
+        "item" +
+        (item.copied ? " copied" : "") +
+        (done ? " done" : "") +
+        (visited && !done ? " visited" : "")
+      }
+    >
       <div className="item-top">
         <div className="author">
           {item.authorName} <span className="handle">@{item.authorHandle}</span>

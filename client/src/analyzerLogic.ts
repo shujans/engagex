@@ -198,6 +198,64 @@ export function currentSessionId(now = new Date()): SessionId {
   return "S1";
 }
 
+/** Standard session start times (Dhaka): S1 11:00, S2 15:00, S3 19:00,
+    S4 23:00. */
+export const SESSION_STARTS_MIN = [11 * 60, 15 * 60, 19 * 60, 23 * 60];
+
+/** Minutes until the next standard session start, strictly after now
+    (Asia/Dhaka). At 15:00 exactly the next start is 19:00 (240 min);
+    after 23:00 it wraps to tomorrow's 11:00 (720 min at 23:00). Used
+    by the session-end leftover prompt ("পরের সেশন {M} পরে শুরু হবে"). */
+export function minutesUntilNextSession(now = new Date()): number {
+  const m = dhakaMinutes(now);
+  for (const s of SESSION_STARTS_MIN) {
+    if (s > m) return s - m;
+  }
+  return SESSION_STARTS_MIN[0] + 24 * 60 - m;
+}
+
+/** Groups whose queued links are all engaged — for the group-complete
+    note. Group membership comes from the analyzer batches (queue links
+    carry no group): a link's groups are every batch group containing
+    it. Engaged = in the queue's doneIds (Next 20) or the per-card Done
+    map. A group counts only with >=1 link in the current queue; links
+    pasted directly into the Comments box have no batch, so no group. */
+export function completeGroups(
+  queue: QueueState,
+  doneMap: Readonly<Record<string, boolean>>,
+  batches: AnalyzerBatch[],
+): string[] {
+  const member = new Map<string, Set<string>>();
+  for (const b of batches) {
+    for (const l of b.links) {
+      let s = member.get(l.id);
+      if (!s) {
+        s = new Set<string>();
+        member.set(l.id, s);
+      }
+      s.add(b.group);
+    }
+  }
+  const doneIds = new Set(queue.doneIds);
+  const byGroup = new Map<string, { total: number; done: number }>();
+  for (const l of queue.links) {
+    const gs = member.get(l.id);
+    if (!gs) continue;
+    const engaged = doneIds.has(l.id) || !!doneMap[l.id];
+    for (const g of gs) {
+      const e = byGroup.get(g) ?? { total: 0, done: 0 };
+      e.total += 1;
+      if (engaged) e.done += 1;
+      byGroup.set(g, e);
+    }
+  }
+  const out: string[] = [];
+  for (const [g, e] of byGroup) {
+    if (e.total > 0 && e.done === e.total) out.push(g);
+  }
+  return out;
+}
+
 /** Has a session ended yet? A session is ended when its number is
     below the current session's number. In the morning window
     (03:00–10:59) S4 has ended and the next day's S1 is current, so

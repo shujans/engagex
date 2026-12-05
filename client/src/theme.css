@@ -321,6 +321,16 @@ details.how li { margin: 4px 0; }
 .item.done .post-text { opacity: 0.55; }
 .item.done .author { opacity: 0.72; }
 .item.done .comment { opacity: 0.55; }
+/* visited cards: red tint + red border, the same red as the Distribution
+   copied lines — so a post already opened on X is unmistakable. The
+   class is only added while the card is not done, so done (green +
+   dimmed) keeps visual priority over the red. */
+.item.visited { background: rgba(239, 68, 68, 0.14); border-color: rgba(239, 68, 68, 0.45); }
+/* group-complete note: small green pill under the card where a group's
+   links finished, or above the results when its cards are out of view.
+   Non-clickable, just the message. */
+.group-done-notes { display: flex; flex-direction: column; gap: 8px; margin: 0 0 12px; }
+.group-done-note { width: fit-content; max-width: 100%; background: rgba(61, 220, 132, 0.12); color: #4ade80; border: 1px solid rgba(61, 220, 132, 0.45); border-radius: 999px; padding: 6px 14px; font-size: 13.5px; font-weight: 700; }
 .comment-actions { display: flex; flex-direction: column; gap: 8px; }
 @media (max-width: 560px) {
   .comment-actions { flex-direction: row; flex-wrap: wrap; }
@@ -347,15 +357,6 @@ details.how li { margin: 4px 0; }
   .bar i { transition: none; }
   .back-top { transition: none; }
 }
-
-/* history */
-.history { margin-top: 30px; }
-.history h2 { font-size: 20px; margin: 0 0 4px; }
-.history .sub { color: var(--muted); font-size: 14px; margin: 0 0 12px; }
-.hist-item { background: rgba(13, 10, 28, 0.9); border: 1px solid var(--line-soft); border-radius: 10px; padding: 11px 14px; margin-bottom: 8px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; }
-.hist-item .hc { font-weight: 600; font-size: 15.5px; }
-.hist-item .hs { color: var(--muted); font-size: 12.5px; width: 100%; }
-.hist-empty { color: var(--muted); font-size: 14.5px; background: rgba(13, 10, 28, 0.9); border: 1.5px dashed var(--line); border-radius: 10px; padding: 14px; }
 
 .credit {
   margin: auto auto 0; text-align: center; font-size: 16px; font-weight: 700; line-height: 1.5;

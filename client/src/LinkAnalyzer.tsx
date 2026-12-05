@@ -29,7 +29,7 @@ const CUSTOM = "__custom__";
 
 const LS_KEY = "xcb-analyzer";
 
-function loadBatches(): AnalyzerBatch[] {
+export function loadBatches(): AnalyzerBatch[] {
   try {
     const raw = window.localStorage.getItem(LS_KEY);
     if (!raw) return [];

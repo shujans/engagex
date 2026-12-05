@@ -56,6 +56,8 @@ export const SYNC_KEYS: readonly string[] = [
   "engagement-page-v1",
   "engagement-dist-groups-v1",
   "xcb-last-send-v1",
+  "xcb-leftover-v1",
+  "xcb-group-done-v1",
 ];
 
 /** Dynamic per-provider keys: xcb-key-custom-<provider id>. Each one
