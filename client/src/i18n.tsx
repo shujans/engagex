@@ -1533,6 +1533,22 @@ export const STRINGS = {
     sw: "Hatua ya 2 · Vikundi gani leo?",
     ha: "Mataki na 2 · Waɗanne ƙungiyoyi yau?",
   },
+  "sch.distAddGroupPh": {
+    en: "New group name",
+    bn: "নতুন গ্রুপের নাম",
+    zh: "新群组名称",
+    hi: "नए समूह का नाम",
+    sw: "Jina la kikundi kipya",
+    ha: "Sunan sabuwar ƙungiya",
+  },
+  "sch.distAddGroupBtn": {
+    en: "Add",
+    bn: "যোগ করো",
+    zh: "添加",
+    hi: "जोड़ें",
+    sw: "Ongeza",
+    ha: "Ƙara",
+  },
   "sch.distPaste": {
     en: "Step 3 · Paste your links",
     bn: "ধাপ ৩ · তোমার লিংকগুলো পেস্ট করো",

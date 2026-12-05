@@ -23,6 +23,7 @@ import {
   minutesUntilNextSession,
   pendingQueueLinks,
   queueBatch,
+  todayBatches,
   type AnalyzerBatch,
   type EngagedEntry,
   type LastSend,
@@ -741,7 +742,16 @@ export function App() {
      its record; a group that completes gains one (current session). */
   useEffect(() => {
     const session = currentSessionId(new Date());
-    const complete = completeGroups(queue, doneMap, loadBatches());
+    /* Scoped to the CURRENT session's batches only (today's day, this
+       session): at rollover, ended-session groups drop out of the
+       records and their green notes disappear. Leftover links from the
+       ended session, if engaged during the new session, belong to the
+       ended session and do not trigger a new note. */
+    const complete = completeGroups(
+      queue,
+      doneMap,
+      todayBatches(loadBatches()).filter((b) => b.session === session),
+    );
     const prevByGroup = new Map(groupDone.map((r) => [r.group, r]));
     const next: GroupDoneRecord[] = [];
     for (const g of complete) {
@@ -1787,7 +1797,7 @@ export function App() {
           />
         )}
 
-        {tab === "schedule" && <ScheduleTab groups={groups} onGoManage={goManage} />}
+        {tab === "schedule" && <ScheduleTab groups={groups} onGoManage={goManage} onGroupsChange={setGroups} toast={toast} />}
 
         {tab === "documentation" && <DocumentationTab onGoToTab={navTo} />}
 

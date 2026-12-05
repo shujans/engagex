@@ -42,7 +42,7 @@ import {
   type Plan,
   type ScheduleData,
 } from "./scheduleLogic";
-import type { Group } from "./manageLogic";
+import { DEFAULT_NEW_SESSIONS, groupIdFor, type Group } from "./manageLogic";
 
 const COPY_SVG = (
   <svg
@@ -120,11 +120,17 @@ type UpItem = { name: string; sess: number; start: string; inMin: number };
 export function ScheduleTab({
   groups,
   onGoManage,
+  onGroupsChange,
+  toast,
 }: {
   /** The dynamic group list — the checklist, Up next and the
       Distribution tracker all read from here. */
   groups: Group[];
   onGoManage: (section: "groups" | "providers") => void;
+  /** Adds a group to the shared dynamic list (same store the Manage
+      tab edits) — used by the Step 2 manual add. */
+  onGroupsChange: (g: Group[]) => void;
+  toast: (msg: string) => void;
 }) {
   const { t } = useLang();
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -204,6 +210,32 @@ export function ScheduleTab({
     const next = pruneDays({ ...distGroupsStore, [todayKey]: off });
     setDistGroupsStore(next);
     saveJson(LS_DIST_GROUPS, next);
+  };
+  /* Manual group add in Step 2 — same rules as the Manage tab's add:
+     Big kind with the standard default sessions; empty or duplicate
+     name is ignored with a short toast. The new group is selected for
+     today by default (the store keeps deselected ids only), and it
+     shows up in the Manage tab for later editing. */
+  const [newGroupName, setNewGroupName] = useState("");
+  const handleAddDistGroup = () => {
+    const name = newGroupName.trim();
+    if (!name) {
+      toast(t("common.groupName"));
+      return;
+    }
+    if (groups.some((g) => g.name.toLowerCase() === name.toLowerCase())) {
+      toast(t("m.toastDupGroup"));
+      return;
+    }
+    const g: Group = {
+      id: groupIdFor(name, groups),
+      name,
+      kind: "big",
+      sessions: DEFAULT_NEW_SESSIONS.map((s) => ({ ...s })),
+    };
+    onGroupsChange([...groups, g]);
+    setNewGroupName("");
+    toast(t("m.toastGroupAdded", { name }));
   };
   const [page, setPageState] = useState<"schedule" | "dist">(() => {
     const v = loadJson<string>(LS_PAGE, "schedule");
@@ -644,6 +676,20 @@ export function ScheduleTab({
                     </label>
                   );
                 })}
+              </div>
+              <div className="tr-addgroup">
+                <input
+                  type="text"
+                  placeholder={t("sch.distAddGroupPh")}
+                  value={newGroupName}
+                  onChange={(e) => setNewGroupName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleAddDistGroup();
+                  }}
+                />
+                <button type="button" className="tr-addgroup-btn" onClick={handleAddDistGroup}>
+                  {t("sch.distAddGroupBtn")}
+                </button>
               </div>
               <div className="tr-step2">{t("sch.distPaste")}</div>
               <div className="tr-fields">
