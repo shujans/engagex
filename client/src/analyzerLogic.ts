@@ -16,6 +16,13 @@ export type AnalyzerBatch = {
       pasted AS that session's links, so they stay recorded under it.
       Old batches saved without a session are read back as "S1". */
   session: string;
+  /** Session-day the batch was pasted on ("YYYY-MM-DD", Asia/Dhaka
+      calendar date with the day boundary at 06:00 — an S4 batch pasted
+      at 00:30 belongs to the previous day's session-day). Batches saved
+      before this field existed are backfilled to the current
+      session-day on load (see loadBatches) — they carry no date, so
+      they cannot be separated from today's. */
+  day?: string;
   /** Every occurrence, in pasted order — duplicates are kept here on
       purpose, so "×N" counts and raw totals stay honest. Dedupe happens
       only inside analyzeBatches. */
@@ -122,16 +129,60 @@ function groupWindows(group: Group): SessionWindow[] {
   }));
 }
 
-function dhakaMinutes(now: Date): number {
+function dhakaParts(now: Date): {
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+} {
   const parts = new Intl.DateTimeFormat("en-GB", {
     timeZone: "Asia/Dhaka",
+    year: "numeric",
+    month: "numeric",
+    day: "numeric",
     hour: "numeric",
     minute: "numeric",
     hourCycle: "h23",
   }).formatToParts(now);
-  const hour = Number(parts.find((p) => p.type === "hour")?.value ?? 0);
-  const minute = Number(parts.find((p) => p.type === "minute")?.value ?? 0);
-  return hour * 60 + minute;
+  const get = (t: Intl.DateTimeFormatPartTypes) =>
+    Number(parts.find((p) => p.type === t)?.value ?? 0);
+  return {
+    year: get("year"),
+    month: get("month"),
+    day: get("day"),
+    hour: get("hour"),
+    minute: get("minute"),
+  };
+}
+
+function dhakaMinutes(now: Date): number {
+  const p = dhakaParts(now);
+  return p.hour * 60 + p.minute;
+}
+
+/** Session-day for a moment ("YYYY-MM-DD", Asia/Dhaka calendar date
+    with the day boundary at 06:00 — matching the app's 06:00 day
+    reset). Before 06:00 Dhaka the session-day is the previous calendar
+    date, so an S4 batch pasted at 00:30 belongs to the previous day's
+    session-day; at/after 06:00 it is the current calendar date. */
+export function sessionDay(now = new Date()): string {
+  const p = dhakaParts(now);
+  let ms = Date.UTC(p.year, p.month - 1, p.day);
+  if (p.hour < 6) ms -= 24 * 60 * 60 * 1000;
+  const d = new Date(ms);
+  const y = d.getUTCFullYear();
+  const m = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const day = String(d.getUTCDate()).padStart(2, "0");
+  return `${y}-${m}-${day}`;
+}
+
+/** Only the batches belonging to the current session-day — the
+    Analyzer's one-day view. Batches saved without a day (pre-migration)
+    read as today's, matching the load-time backfill. */
+export function todayBatches(batches: AnalyzerBatch[], now = new Date()): AnalyzerBatch[] {
+  const day = sessionDay(now);
+  return batches.filter((b) => (b.day ?? day) === day);
 }
 
 function windowMatches(w: SessionWindow, m: number): boolean {

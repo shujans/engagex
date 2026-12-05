@@ -15,6 +15,8 @@ import {
   isSessionEnded,
   nextCopyBatch,
   parseOccurrences,
+  sessionDay,
+  todayBatches,
   type Analysis,
   type AnalyzerBatch,
   type EngagedEntry,
@@ -35,6 +37,8 @@ export function loadBatches(): AnalyzerBatch[] {
     if (!raw) return [];
     const parsed: unknown = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
+    const today = sessionDay(new Date());
+    let backfilled = false;
     const out: AnalyzerBatch[] = [];
     for (const b of parsed as unknown[]) {
       if (!b || typeof b !== "object") continue;
@@ -49,16 +53,29 @@ export function loadBatches(): AnalyzerBatch[] {
           }
         }
       }
+      // Batches saved before the day field existed carry no date, so
+      // they cannot be separated from today's — they read as today and
+      // are persisted back. Nothing is deleted; from tomorrow the view
+      // is one-day-only.
+      let day: string;
+      if (typeof bb.day === "string" && /^\d{4}-\d{2}-\d{2}$/.test(bb.day)) {
+        day = bb.day;
+      } else {
+        day = today;
+        backfilled = true;
+      }
       out.push({
         id: typeof bb.id === "number" ? bb.id : out.length + 1,
         group: bb.group,
         // Batches saved before sessions existed have no session tag —
         // they were all pasted as the current session's links, S1.
         session: typeof bb.session === "string" ? bb.session : "S1",
+        day,
         links,
         badLines: typeof bb.badLines === "number" ? bb.badLines : 0,
       });
     }
+    if (backfilled) persistBatches(out);
     return out;
   } catch {
     return [];
@@ -187,38 +204,44 @@ export function LinkAnalyzer({
   // This session's copy pointer, from the per-session map.
   const copiedIds = copiedMap[currentSession] ?? [];
 
-  // Per-session view: the stats block counts only the CURRENT session,
-  // and a batch leaves the active chips for the history section once
-  // its session has ended. History is derived from the saved batches —
-  // no new storage needed. These memos sit above the handlers that
-  // read currentAnalysis during render (TDZ otherwise).
-  const activeBatches = useMemo(
-    () => batches.filter((b) => !isSessionEnded(b.session, now)),
+  // One-day view: only this session-day's batches feed the Analyzer —
+  // yesterday's batches stay saved (and still feed the group-complete
+  // note in App.tsx) but never merge into today's history or day
+  // summary. These memos sit above the handlers that read
+  // currentAnalysis during render (TDZ otherwise).
+  const todaysBatches = useMemo(
+    () => todayBatches(batches, now),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [batches, nowTick],
   );
-  const historyBatches = useMemo(
-    () => batches.filter((b) => isSessionEnded(b.session, now)),
+  const activeBatches = useMemo(
+    () => todaysBatches.filter((b) => !isSessionEnded(b.session, now)),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [batches, nowTick],
+    [todaysBatches, nowTick],
+  );
+  const historyBatches = useMemo(
+    () => todaysBatches.filter((b) => isSessionEnded(b.session, now)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [todaysBatches, nowTick],
   );
   const currentAnalysis = useMemo(
     () =>
       analyzedBatches
-        ? analyzeSession(analyzedBatches, currentSession, excludeUsername, lang)
+        ? analyzeSession(todayBatches(analyzedBatches, now), currentSession, excludeUsername, lang)
         : null,
-    [analyzedBatches, currentSession, excludeUsername, lang],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [analyzedBatches, currentSession, excludeUsername, lang, nowTick],
   );
   const historyAnalyses = useMemo(() => {
     const out = new Map<string, Analysis>();
     for (const s of ["S1", "S2", "S3", "S4"] as const) {
       if (historyBatches.some((b) => b.session === s)) {
-        out.set(s, analyzeSession(batches, s, excludeUsername, lang));
+        out.set(s, analyzeSession(todaysBatches, s, excludeUsername, lang));
       }
     }
     return out;
-  }, [batches, historyBatches, excludeUsername, lang]);
-  const daySummary = useMemo(() => daySessionSummary(batches), [batches]);
+  }, [todaysBatches, historyBatches, excludeUsername, lang]);
+  const daySummary = useMemo(() => daySessionSummary(todaysBatches), [todaysBatches]);
 
   const liveCount = parseOccurrences(paste).links.length;
 
@@ -240,10 +263,18 @@ export function LinkAnalyzer({
       return;
     }
     // No session picker in the UI — the batch is tagged with the session
-    // the group's own schedule says it is (Asia/Dhaka, current time).
-    // Edited session times apply to new pastes; old batches keep theirs.
+    // the group's own schedule says it is (Asia/Dhaka, current time),
+    // and stamped with today's session-day (06:00 boundary). Edited
+    // session times apply to new pastes; old batches keep theirs.
     const session = detectSession(group, groups);
-    const batch: AnalyzerBatch = { id: nextId, group, session, links, badLines };
+    const batch: AnalyzerBatch = {
+      id: nextId,
+      group,
+      session,
+      day: sessionDay(new Date()),
+      links,
+      badLines,
+    };
     setNextId(nextId + 1);
     updateBatches([...batches, batch]);
     setPaste("");
@@ -268,7 +299,7 @@ export function LinkAnalyzer({
   const handleAnalyze = () => {
     if (!batches.length) return;
     setAnalyzedBatches([...batches]);
-    const ca = analyzeSession(batches, currentSession, excludeUsername, lang);
+    const ca = analyzeSession(todayBatches(batches, now), currentSession, excludeUsername, lang);
     toast(t("a.toastAnalyzed", { n: fmt(ca.unique) }));
   };
 
