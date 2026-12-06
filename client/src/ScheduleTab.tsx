@@ -4,7 +4,7 @@
 // Small Group panel renders below the Big Group panel, exactly as in the
 // original schedule app.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type Dispatch, type SetStateAction } from "react";
 import { useLang } from "./i18n";
 import {
   START_COLORS,
@@ -16,6 +16,10 @@ import {
   LS_COP,
   LS_PAGE,
   LS_DIST_GROUPS,
+  LS_PLAN_SMALL,
+  LS_SUB_SMALL,
+  LS_COP_SMALL,
+  LS_DIST_GROUPS_SMALL,
   activeSession,
   bigGroups,
   buildPlan,
@@ -117,6 +121,295 @@ function clockStr(d: { h: number; m: number; s: number }): string {
 
 type UpItem = { name: string; sess: number; start: string; inMin: number };
 
+type DistKind = "big" | "small";
+
+/** Per-kind localStorage keys for the Distribution tracker — the Big
+    panel keeps the original keys, the Small panel gets its own set,
+    so the two panels never share a plan, a tick, or a selection. */
+const DIST_KEYS: Record<
+  DistKind,
+  { plan: string; sub: string; cop: string; groups: string }
+> = {
+  big: { plan: LS_PLAN, sub: LS_SUB, cop: LS_COP, groups: LS_DIST_GROUPS },
+  small: {
+    plan: LS_PLAN_SMALL,
+    sub: LS_SUB_SMALL,
+    cop: LS_COP_SMALL,
+    groups: LS_DIST_GROUPS_SMALL,
+  },
+};
+
+type DistTracker = {
+  plan: Plan | null;
+  submittedToday: Record<string, boolean>;
+  copiedToday: Record<string, boolean>;
+  deselectedToday: string[];
+  selectedGroups: Group[];
+  linkCount: number;
+  fields: string[];
+  hint: string;
+  copiedUrl: string | null;
+  copyAllDone: boolean;
+  newGroupName: string;
+  planLines: number;
+  submittedCount: number;
+  toggleDistGroup: (id: string) => void;
+  handleAddDistGroup: () => void;
+  setCount: (n: number) => void;
+  clearSubmitted: () => void;
+  handleDistribute: () => void;
+  handleClearPlan: () => void;
+  handleCopyAll: () => void;
+  handleCopyOne: (url: string, key: string) => void;
+  markSubmitted: (key: string) => void;
+  setFields: Dispatch<SetStateAction<string[]>>;
+  setNewGroupName: Dispatch<SetStateAction<string>>;
+};
+
+/** One Distribution tracker — all of its state (plan, ticks, copied
+    marks, group selection, link count, fields) lives in the kind's
+    own localStorage keys. The Big and Small panels are two instances
+    of this hook, so they share the algorithm but never the state. */
+function useDistTracker(
+  kind: DistKind,
+  kindGroups: Group[],
+  groups: Group[],
+  onGroupsChange: (g: Group[]) => void,
+  toast: (msg: string) => void,
+  scheduleData: ScheduleData,
+  todayKey: string,
+): DistTracker {
+  const { t } = useLang();
+  const keys = DIST_KEYS[kind];
+  const [planStore, setPlanStore] = useState<Record<string, Plan>>(() => {
+    const raw = loadJson<Record<string, Plan>>(keys.plan, {});
+    const out: Record<string, Plan> = {};
+    for (const [k, p] of Object.entries(raw)) {
+      if (p) out[k] = ensurePlanLines(p, kindGroups, scheduleData, kind);
+    }
+    return out;
+  });
+  useEffect(() => {
+    const raw = loadJson<Record<string, Plan>>(keys.plan, {});
+    let changed = false;
+    const out: Record<string, Plan> = {};
+    for (const [k, p] of Object.entries(raw)) {
+      if (!p) continue;
+      const migrated = ensurePlanLines(p, kindGroups, scheduleData, kind);
+      if (migrated !== p) changed = true;
+      out[k] = migrated;
+    }
+    if (changed) saveJson(keys.plan, out);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const [subStore, setSubStore] = useState<Record<string, Record<string, boolean>>>(() =>
+    loadJson(keys.sub, {}),
+  );
+  /* Per-line copied state for the Distribution plan — same shape and
+     day key as the submitted state, so a copied line stays red until
+     the 06:00 AM rollover or a new Distribute/Clear. */
+  const [copiedStore, setCopiedStore] = useState<Record<string, Record<string, boolean>>>(() =>
+    loadJson(keys.cop, {}),
+  );
+  /* Distribution group selection — deselected group ids, per day
+     (06:00 AM boundary, same day key as the plan). No record for
+     today means all selected; a group added or renamed later is
+     selected by default. */
+  const [distGroupsStore, setDistGroupsStore] = useState<Record<string, string[]>>(() =>
+    loadJson(keys.groups, {}),
+  );
+  const deselectedToday: string[] = distGroupsStore[todayKey] ?? [];
+  const selectedGroups = useMemo(
+    () => distSelectedGroups(kindGroups, deselectedToday),
+    [kindGroups, deselectedToday],
+  );
+  const toggleDistGroup = (id: string) => {
+    const off = deselectedToday.includes(id)
+      ? deselectedToday.filter((x) => x !== id)
+      : [...deselectedToday, id];
+    const next = pruneDays({ ...distGroupsStore, [todayKey]: off });
+    setDistGroupsStore(next);
+    saveJson(keys.groups, next);
+  };
+  /* Manual group add in Step 2 — same rules as the Manage tab's add:
+     the panel's kind with the standard default sessions; empty or
+     duplicate name is ignored with a short toast. The new group is
+     selected for today by default (the store keeps deselected ids
+     only), and it shows up in the Manage tab for later editing. */
+  const [newGroupName, setNewGroupName] = useState("");
+  const handleAddDistGroup = () => {
+    const name = newGroupName.trim();
+    if (!name) {
+      toast(t("common.groupName"));
+      return;
+    }
+    if (groups.some((g) => g.name.toLowerCase() === name.toLowerCase())) {
+      toast(t("m.toastDupGroup"));
+      return;
+    }
+    const g: Group = {
+      id: groupIdFor(name, groups),
+      name,
+      kind,
+      sessions: DEFAULT_NEW_SESSIONS.map((s) => ({ ...s })),
+    };
+    onGroupsChange([...groups, g]);
+    setNewGroupName("");
+    toast(t("m.toastGroupAdded", { name }));
+  };
+
+  /* Tracker state — restored from today's saved plan on load. */
+  const [linkCount, setLinkCountState] = useState(() => {
+    const p = loadJson<Record<string, Plan>>(keys.plan, {})[dhakaKey(0)];
+    return p ? Math.min(4, Math.max(1, p.links.length)) : 2;
+  });
+  const [fields, setFields] = useState<string[]>(() => {
+    const p = loadJson<Record<string, Plan>>(keys.plan, {})[dhakaKey(0)];
+    const n = p ? p.links.length : 2;
+    return Array.from({ length: n }, (_, i) => p?.links[i] ?? "");
+  });
+  const [hint, setHint] = useState("");
+  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
+  const [copyAllDone, setCopyAllDone] = useState(false);
+
+  const plan: Plan | null = planStore[todayKey] ?? null;
+  const submittedToday: Record<string, boolean> = subStore[todayKey] ?? {};
+  const copiedToday: Record<string, boolean> = copiedStore[todayKey] ?? {};
+
+  /* Day rollover (06:00 AM): swap in the new day's plan. */
+  const [seenDay, setSeenDay] = useState(todayKey);
+  useEffect(() => {
+    if (todayKey === seenDay) return;
+    setSeenDay(todayKey);
+    const p = planStore[todayKey] ?? null;
+    const n = p ? p.links.length : 2;
+    setLinkCountState(n);
+    setFields(Array.from({ length: n }, (_, i) => p?.links[i] ?? ""));
+  }, [todayKey, seenDay, planStore]);
+
+  const savePlan = (next: Plan | null) => {
+    const nextStore = { ...planStore, [todayKey]: next };
+    setPlanStore(nextStore);
+    saveJson(keys.plan, nextStore);
+  };
+  const clearSubmitted = () => {
+    const next = { ...subStore };
+    delete next[todayKey];
+    setSubStore(next);
+    saveJson(keys.sub, next);
+  };
+  const markSubmitted = (key: string) => {
+    const next = {
+      ...subStore,
+      [todayKey]: { ...(subStore[todayKey] ?? {}), [key]: true },
+    };
+    const pruned = pruneDays(next);
+    setSubStore(pruned);
+    saveJson(keys.sub, pruned);
+  };
+  const clearCopied = () => {
+    const next = { ...copiedStore };
+    delete next[todayKey];
+    setCopiedStore(next);
+    saveJson(keys.cop, next);
+  };
+  const markCopied = (key: string) => {
+    const next = {
+      ...copiedStore,
+      [todayKey]: { ...(copiedStore[todayKey] ?? {}), [key]: true },
+    };
+    const pruned = pruneDays(next);
+    setCopiedStore(pruned);
+    saveJson(keys.cop, pruned);
+  };
+
+  const setCount = (n: number) => {
+    const c = Math.min(4, Math.max(1, n));
+    setLinkCountState(c);
+    setFields((prev) => Array.from({ length: c }, (_, i) => prev[i] ?? ""));
+  };
+
+  const handleDistribute = () => {
+    const links = fields.map((f) => f.trim()).filter(Boolean);
+    if (!links.length) {
+      setHint("Add the links first.");
+      return;
+    }
+    if (!kindGroups.length) {
+      setHint(t(kind === "big" ? "sch.noBig" : "sch.noSmall"));
+      return;
+    }
+    if (!selectedGroups.length) {
+      setHint(t("sch.distSelectOne"));
+      return;
+    }
+    /* The plan is built from the SELECTED groups only — a muted
+       group stays out of today's plan. The plan is a frozen snapshot,
+       so changing the selection later never rewrites it. */
+    savePlan(buildPlan(links, selectedGroups));
+    clearSubmitted();
+    clearCopied();
+    setHint("Distribution done. See below which link goes to which group and when.");
+  };
+  const handleClearPlan = () => {
+    savePlan(null);
+    clearSubmitted();
+    clearCopied();
+    setHint("Cleared. Add new links.");
+  };
+  const handleCopyAll = () => {
+    if (!plan) return;
+    copyPlain(planText(plan));
+    setCopyAllDone(true);
+    setTimeout(() => setCopyAllDone(false), 1200);
+  };
+  const handleCopyOne = (url: string, key: string) => {
+    copyPlain(url);
+    /* Persistent red row: the line stays red until it is ticked
+       (green) or a new Distribute/Clear resets the day. */
+    markCopied(key);
+    setCopiedUrl(url);
+    setTimeout(() => setCopiedUrl((cur) => (cur === url ? null : cur)), 1200);
+  };
+
+  /* Submitted count for the Distribution tab badge. */
+  let planLines = 0;
+  let submittedCount = 0;
+  if (plan) {
+    for (const line of plan.lines) {
+      planLines += 1;
+      if (submittedToday[planLineKey(line)]) submittedCount += 1;
+    }
+  }
+
+  return {
+    plan,
+    submittedToday,
+    copiedToday,
+    deselectedToday,
+    selectedGroups,
+    linkCount,
+    fields,
+    hint,
+    copiedUrl,
+    copyAllDone,
+    newGroupName,
+    planLines,
+    submittedCount,
+    toggleDistGroup,
+    handleAddDistGroup,
+    setCount,
+    clearSubmitted,
+    handleDistribute,
+    handleClearPlan,
+    handleCopyAll,
+    handleCopyOne,
+    markSubmitted,
+    setFields,
+    setNewGroupName,
+  };
+}
+
 export function ScheduleTab({
   groups,
   onGoManage,
@@ -161,82 +454,54 @@ export function ScheduleTab({
     if (changed) saveJson(LS_SCHEDULE, pruneDays(migrated));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  const [planStore, setPlanStore] = useState<Record<string, Plan>>(() => {
-    const raw = loadJson<Record<string, Plan>>(LS_PLAN, {});
-    const out: Record<string, Plan> = {};
-    for (const [k, p] of Object.entries(raw)) {
-      if (p) out[k] = ensurePlanLines(p, bigs, scheduleData);
-    }
-    return out;
-  });
-  useEffect(() => {
-    const raw = loadJson<Record<string, Plan>>(LS_PLAN, {});
-    let changed = false;
-    const out: Record<string, Plan> = {};
-    for (const [k, p] of Object.entries(raw)) {
-      if (!p) continue;
-      const migrated = ensurePlanLines(p, bigs, scheduleData);
-      if (migrated !== p) changed = true;
-      out[k] = migrated;
-    }
-    if (changed) saveJson(LS_PLAN, out);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-  const [subStore, setSubStore] = useState<Record<string, Record<string, boolean>>>(() =>
-    loadJson(LS_SUB, {}),
+  /* Big/Small distribution toggle — default Big, so the existing view
+     is unchanged. Each panel is its own tracker instance with its own
+     localStorage keys, so switching panels never mixes state. */
+  const [distKind, setDistKind] = useState<DistKind>("big");
+  const bigDist = useDistTracker(
+    "big",
+    bigs,
+    groups,
+    onGroupsChange,
+    toast,
+    scheduleData,
+    todayKey,
   );
-  /* Per-line copied state for the Distribution plan — same shape and
-     day key as the submitted state, so a copied line stays red until
-     the 06:00 AM rollover or a new Distribute/Clear. */
-  const [copiedStore, setCopiedStore] = useState<Record<string, Record<string, boolean>>>(() =>
-    loadJson(LS_COP, {}),
+  const smallDist = useDistTracker(
+    "small",
+    smalls,
+    groups,
+    onGroupsChange,
+    toast,
+    scheduleData,
+    todayKey,
   );
-  /* Distribution group selection — deselected Big group ids, per day
-     (06:00 AM boundary, same day key as the plan). No record for
-     today means all selected; a group added or renamed later is
-     selected by default. */
-  const [distGroupsStore, setDistGroupsStore] = useState<Record<string, string[]>>(() =>
-    loadJson(LS_DIST_GROUPS, {}),
-  );
-  const deselectedToday: string[] = distGroupsStore[todayKey] ?? [];
-  const selectedBigs = useMemo(
-    () => distSelectedGroups(bigs, deselectedToday),
-    [bigs, deselectedToday],
-  );
-  const toggleDistGroup = (id: string) => {
-    const off = deselectedToday.includes(id)
-      ? deselectedToday.filter((x) => x !== id)
-      : [...deselectedToday, id];
-    const next = pruneDays({ ...distGroupsStore, [todayKey]: off });
-    setDistGroupsStore(next);
-    saveJson(LS_DIST_GROUPS, next);
-  };
-  /* Manual group add in Step 2 — same rules as the Manage tab's add:
-     Big kind with the standard default sessions; empty or duplicate
-     name is ignored with a short toast. The new group is selected for
-     today by default (the store keeps deselected ids only), and it
-     shows up in the Manage tab for later editing. */
-  const [newGroupName, setNewGroupName] = useState("");
-  const handleAddDistGroup = () => {
-    const name = newGroupName.trim();
-    if (!name) {
-      toast(t("common.groupName"));
-      return;
-    }
-    if (groups.some((g) => g.name.toLowerCase() === name.toLowerCase())) {
-      toast(t("m.toastDupGroup"));
-      return;
-    }
-    const g: Group = {
-      id: groupIdFor(name, groups),
-      name,
-      kind: "big",
-      sessions: DEFAULT_NEW_SESSIONS.map((s) => ({ ...s })),
-    };
-    onGroupsChange([...groups, g]);
-    setNewGroupName("");
-    toast(t("m.toastGroupAdded", { name }));
-  };
+  const dist = distKind === "big" ? bigDist : smallDist;
+  const {
+    plan: distPlan,
+    submittedToday,
+    copiedToday,
+    deselectedToday,
+    selectedGroups,
+    linkCount,
+    fields,
+    hint,
+    copiedUrl,
+    copyAllDone,
+    newGroupName,
+    toggleDistGroup,
+    handleAddDistGroup,
+    setCount,
+    clearSubmitted,
+    handleDistribute,
+    handleClearPlan,
+    handleCopyAll,
+    handleCopyOne,
+    markSubmitted,
+    setFields,
+    setNewGroupName,
+  } = dist;
+  const distGroups = distKind === "big" ? bigs : smalls;
   const [page, setPageState] = useState<"schedule" | "dist">(() => {
     const v = loadJson<string>(LS_PAGE, "schedule");
     return v === "dist" ? "dist" : "schedule";
@@ -244,35 +509,9 @@ export function ScheduleTab({
   const [selected, setSelected] = useState<number | null>(null);
   const [manual, setManual] = useState(false);
 
-  /* Tracker state — restored from today's saved plan on load. */
-  const [linkCount, setLinkCountState] = useState(() => {
-    const p = loadJson<Record<string, Plan>>(LS_PLAN, {})[dhakaKey(0)];
-    return p ? Math.min(4, Math.max(1, p.links.length)) : 2;
-  });
-  const [fields, setFields] = useState<string[]>(() => {
-    const p = loadJson<Record<string, Plan>>(LS_PLAN, {})[dhakaKey(0)];
-    const n = p ? p.links.length : 2;
-    return Array.from({ length: n }, (_, i) => p?.links[i] ?? "");
-  });
-  const [hint, setHint] = useState("");
-  const [copiedUrl, setCopiedUrl] = useState<string | null>(null);
-  const [copyAllDone, setCopyAllDone] = useState(false);
-
   const checks: CheckMap = store[todayKey] ?? {};
-  const plan: Plan | null = planStore[todayKey] ?? null;
-  const submittedToday: Record<string, boolean> = subStore[todayKey] ?? {};
-  const copiedToday: Record<string, boolean> = copiedStore[todayKey] ?? {};
-
-  /* Day rollover (06:00 AM): swap in the new day's checks/plan. */
-  const [seenDay, setSeenDay] = useState(todayKey);
-  useEffect(() => {
-    if (todayKey === seenDay) return;
-    setSeenDay(todayKey);
-    const p = planStore[todayKey] ?? null;
-    const n = p ? p.links.length : 2;
-    setLinkCountState(n);
-    setFields(Array.from({ length: n }, (_, i) => p?.links[i] ?? ""));
-  }, [todayKey, seenDay, planStore]);
+  /* The Schedule page's "→ Link N" hint reads the Big plan only. */
+  const plan: Plan | null = bigDist.plan;
 
   const showPage = (p: "schedule" | "dist") => {
     setPageState(p);
@@ -303,91 +542,6 @@ export function ScheduleTab({
     const cur = checks[key] ?? emptyCheck();
     if (cur.link !== "yes") return;
     updateCheck(key, i === 1 ? { eng: !cur.eng } : { done: !cur.done });
-  };
-
-  const savePlan = (next: Plan | null) => {
-    const nextStore = { ...planStore, [todayKey]: next };
-    setPlanStore(nextStore);
-    saveJson(LS_PLAN, nextStore);
-  };
-  const clearSubmitted = () => {
-    const next = { ...subStore };
-    delete next[todayKey];
-    setSubStore(next);
-    saveJson(LS_SUB, next);
-  };
-  const markSubmitted = (key: string) => {
-    const next = {
-      ...subStore,
-      [todayKey]: { ...(subStore[todayKey] ?? {}), [key]: true },
-    };
-    const pruned = pruneDays(next);
-    setSubStore(pruned);
-    saveJson(LS_SUB, pruned);
-  };
-  const clearCopied = () => {
-    const next = { ...copiedStore };
-    delete next[todayKey];
-    setCopiedStore(next);
-    saveJson(LS_COP, next);
-  };
-  const markCopied = (key: string) => {
-    const next = {
-      ...copiedStore,
-      [todayKey]: { ...(copiedStore[todayKey] ?? {}), [key]: true },
-    };
-    const pruned = pruneDays(next);
-    setCopiedStore(pruned);
-    saveJson(LS_COP, pruned);
-  };
-
-  const setCount = (n: number) => {
-    const c = Math.min(4, Math.max(1, n));
-    setLinkCountState(c);
-    setFields((prev) => Array.from({ length: c }, (_, i) => prev[i] ?? ""));
-  };
-
-  const handleDistribute = () => {
-    const links = fields.map((f) => f.trim()).filter(Boolean);
-    if (!links.length) {
-      setHint("Add the links first.");
-      return;
-    }
-    if (!bigs.length) {
-      setHint(t("sch.noBig"));
-      return;
-    }
-    if (!selectedBigs.length) {
-      setHint(t("sch.distSelectOne"));
-      return;
-    }
-    /* The plan is built from the SELECTED Big groups only — a muted
-       group stays out of today's plan. The plan is a frozen snapshot,
-       so changing the selection later never rewrites it. */
-    savePlan(buildPlan(links, selectedBigs));
-    clearSubmitted();
-    clearCopied();
-    setHint("Distribution done. See below which link goes to which group and when.");
-  };
-  const handleClearPlan = () => {
-    savePlan(null);
-    clearSubmitted();
-    clearCopied();
-    setHint("Cleared. Add new links.");
-  };
-  const handleCopyAll = () => {
-    if (!plan) return;
-    copyPlain(planText(plan));
-    setCopyAllDone(true);
-    setTimeout(() => setCopyAllDone(false), 1200);
-  };
-  const handleCopyOne = (url: string, key: string) => {
-    copyPlain(url);
-    /* Persistent red row: the line stays red until it is ticked
-       (green) or a new Distribute/Clear resets the day. */
-    markCopied(key);
-    setCopiedUrl(url);
-    setTimeout(() => setCopiedUrl((cur) => (cur === url ? null : cur)), 1200);
   };
 
   /* ---- derived schedule state (recomputed every tick) ---- */
@@ -438,15 +592,10 @@ export function ScheduleTab({
   const soon = ups.filter((u) => u.inMin <= 5);
   const nextList = ups.slice(0, 6);
 
-  /* Submitted count for the Distribution tab badge. */
-  let planLines = 0;
-  let submittedCount = 0;
-  if (plan) {
-    for (const line of plan.lines) {
-      planLines += 1;
-      if (submittedToday[planLineKey(line)]) submittedCount += 1;
-    }
-  }
+  /* Submitted count for the Distribution tab badge — combined across
+     both panels, so the badge reflects all of today's distribution. */
+  const planLines = bigDist.planLines + smallDist.planLines;
+  const submittedCount = bigDist.submittedCount + smallDist.submittedCount;
 
   const onSelectSession = (n: number) => {
     setManual(n !== act);
@@ -497,7 +646,7 @@ export function ScheduleTab({
             onClick={() => showPage("dist")}
           >
             Distribution
-            {plan && planLines > 0 && (
+            {planLines > 0 && (
               <span className="dist-badge">
                 {submittedCount}/{planLines} submitted
               </span>
@@ -643,6 +792,22 @@ export function ScheduleTab({
                   Clear today
                 </button>
               </div>
+              <div className="tr-kind" role="group" aria-label="Distribution groups">
+                <button
+                  type="button"
+                  className={"tr-count-btn" + (distKind === "big" ? " sel" : "")}
+                  onClick={() => setDistKind("big")}
+                >
+                  {t("sch.distBig")}
+                </button>
+                <button
+                  type="button"
+                  className={"tr-count-btn" + (distKind === "small" ? " sel" : "")}
+                  onClick={() => setDistKind("small")}
+                >
+                  {t("sch.distSmall")}
+                </button>
+              </div>
               <div className="tr-count">
                 <span className="tr-step">Step 1 · How many links today?</span>
                 <span className="tr-count-btns">
@@ -663,7 +828,7 @@ export function ScheduleTab({
               </div>
               <div className="tr-step2">{t("sch.distGroups")}</div>
               <div className="tr-groups">
-                {bigs.map((g) => {
+                {distGroups.map((g) => {
                   const on = !deselectedToday.includes(g.id);
                   return (
                     <label key={g.id} className={"tr-group-pick" + (on ? " sel" : "")}>
@@ -712,19 +877,19 @@ export function ScheduleTab({
                   type="button"
                   className="tr-assign"
                   onClick={handleDistribute}
-                  disabled={selectedBigs.length === 0}
+                  disabled={selectedGroups.length === 0}
                 >
                   Distribute
                 </button>
                 <span className="tr-hint">
-                  {!bigs.length
-                    ? t("sch.noBig")
-                    : selectedBigs.length === 0
+                  {distGroups.length === 0
+                    ? t(distKind === "big" ? "sch.noBig" : "sch.noSmall")
+                    : selectedGroups.length === 0
                       ? t("sch.distSelectOne")
                       : hint}
                 </span>
               </div>
-              {plan && plan.links.length > 0 && (
+              {distPlan && distPlan.links.length > 0 && (
                 <div className="tr-plan">
                   <div className="tr-plan-head">
                     <b>Today's Distribution</b>
@@ -736,7 +901,7 @@ export function ScheduleTab({
                     /* The plan text is frozen at distribution time: the
                        lines carry their own group and time, so editing
                        or deleting a group never rewrites an old plan. */
-                    const rows = plan.lines.filter((l) => l.sess === s);
+                    const rows = distPlan.lines.filter((l) => l.sess === s);
                     if (!rows.length) return null;
                     return (
                       <div className="tr-link-block" key={s}>

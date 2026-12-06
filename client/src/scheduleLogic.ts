@@ -25,6 +25,13 @@ export const LS_PAGE = "engagement-page-v1";
     (06:00 AM boundary — same day key as the plan). No record for a
     day means all selected. */
 export const LS_DIST_GROUPS = "engagement-dist-groups-v1";
+/** Small Group distribution — a fully separate tracker with its own
+    per-day state (same shapes and 06:00 AM boundary as the Big one),
+    so the two panels never share a plan, a tick, or a selection. */
+export const LS_PLAN_SMALL = "engagement-plan-small-v1";
+export const LS_SUB_SMALL = "engagement-submitted-small-v1";
+export const LS_COP_SMALL = "engagement-copied-small-v1";
+export const LS_DIST_GROUPS_SMALL = "engagement-dist-groups-small-v1";
 
 export { bigGroups, smallGroups } from "./manageLogic";
 
@@ -345,7 +352,7 @@ export type PlanCell = { gi: number; sess: number };
 export type PlanLine = { sess: number; group: string; time: string; url: string };
 export type Plan = {
   links: string[];
-  /** Snapshot of the Big group names (in order) the plan was built
+  /** Snapshot of the group names (in order) the plan was built
       from — indices in bySession/byLink refer to this list. */
   groups: string[];
   bySession: Record<number, Record<number, number>>;
@@ -360,16 +367,16 @@ export function planLineKey(line: PlanLine): string {
   return "s" + line.sess + "-" + line.group;
 }
 
-/** Big groups selected for today's distribution: every Big group
+/** Groups selected for today's distribution: every group in `list`
     except the deselected ids. A group added or renamed later is
     selected by default — its id is simply not in the deselected set —
     and a deleted group vanishes with its id. */
 export function distSelectedGroups(
-  bigs: readonly Group[],
+  list: readonly Group[],
   deselected: readonly string[],
 ): Group[] {
   const off = new Set(deselected);
-  return bigs.filter((g) => !off.has(g.id));
+  return list.filter((g) => !off.has(g.id));
 }
 
 function shuffle<T>(a: T[]): T[] {
@@ -385,16 +392,16 @@ function shuffle<T>(a: T[]): T[] {
 
 /** Random Latin-rectangle plan, ported verbatim: N links use only the
     first N sessions (S1..SN) — Session 4 (12 AM) only with 4 links.
-    Every link visits every group in `bigs` (the selected Big groups)
+    Every link visits every group in `list` (the selected groups)
     exactly once per day; with N<4 a link may appear in 2 groups in
     the same session (N sessions x G groups = NG cells = NG pairs). A
     group with fewer sessions than the session being filled simply has
     no cell there (e.g. no S4), so with 4 links one link skips that
-    group. The first Big group stays first in the column order, as
+    group. The first group stays first in the column order, as
     before. */
-export function buildPlan(links: string[], bigs: readonly Group[]): Plan {
+export function buildPlan(links: string[], list: readonly Group[]): Plan {
   const n = links.length;
-  const G = bigs.length;
+  const G = list.length;
   const sym = shuffle(links.map((_, i) => i)); // sym[symbol] = link index
   const cols = G > 0 ? [0].concat(shuffle(Array.from({ length: G - 1 }, (_, i) => i + 1))) : []; // group order, first group stays first
   const rows = shuffle(links.map((_, i) => i)); // first N sessions, shuffled
@@ -407,7 +414,7 @@ export function buildPlan(links: string[], bigs: readonly Group[]): Plan {
     const sess = rows[r] + 1;
     for (let c = 0; c < G; c++) {
       const gi = cols[c];
-      const g = bigs[gi];
+      const g = list[gi];
       if (!g || g.sessions.length < sess) continue; // this group has no such session
       const symbol = (r + c) % n;
       const li = sym[symbol];
@@ -422,24 +429,26 @@ export function buildPlan(links: string[], bigs: readonly Group[]): Plan {
     }
   }
   byLink.forEach((arr) => arr.sort((a, b) => a.sess - b.sess));
-  // Display order: session first, then the Big group order.
-  const order = new Map(bigs.map((g, i) => [g.name, i]));
+  // Display order: session first, then the group order.
+  const order = new Map(list.map((g, i) => [g.name, i]));
   lines.sort(
     (a, b) => a.sess - b.sess || (order.get(a.group) ?? 0) - (order.get(b.group) ?? 0),
   );
-  return { links, groups: bigs.map((g) => g.name), bySession, byLink, lines };
+  return { links, groups: list.map((g) => g.name), bySession, byLink, lines };
 }
 
 /** Fill in the frozen lines (and the groups snapshot) for a plan saved
-    before lines existed, from its bySession cells and the CURRENT Big
-    groups. On the first run after the change the groups are still the
-    original list, so every old cell lands on the right group. */
+    before lines existed, from its bySession cells and the CURRENT
+    groups of `kind`. On the first run after the change the groups are
+    still the original list, so every old cell lands on the right
+    group. */
 export function ensurePlanLines(
   plan: Plan,
-  bigs: readonly Group[],
+  list: readonly Group[],
   data: ScheduleData,
+  kind: "big" | "small" = "big",
 ): Plan {
-  const groups = plan.groups?.length ? plan.groups : bigs.map((g) => g.name);
+  const groups = plan.groups?.length ? plan.groups : list.map((g) => g.name);
   if (plan.lines?.length) {
     // Lines already frozen — only fill the groups snapshot when missing.
     return plan.groups?.length ? plan : { ...plan, groups };
@@ -452,7 +461,7 @@ export function ensurePlanLines(
       const li = cells[gi];
       const name = groups[gi];
       if (name == null || li == null) continue;
-      const time = data[s]?.big[gi]?.[0] ?? "";
+      const time = data[s]?.[kind][gi]?.[0] ?? "";
       lines.push({ sess: s, group: name, time, url: plan.links[li] ?? "" });
     }
   }
@@ -469,7 +478,7 @@ export function sessTime(sess: number, gi: number, data: ScheduleData): string {
 }
 
 /** Plain-text plan, grouped BY SESSION (each session block lists the
-    Big groups in order): "Group == Time ==> URL". The lines are frozen
+    groups in order): "Group == Time ==> URL". The lines are frozen
     at creation, so the text never changes when groups are edited or
     deleted later. */
 export function planText(plan: Plan | null): string {

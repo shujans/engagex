@@ -694,6 +694,7 @@ details.how li { margin: 4px 0; }
 .sch .tr-sub { font-size: 12px; color: #9d9db4; }
 .sch .tr-clear { margin-left: auto; background: none; border: 1px solid rgba(255, 255, 255, 0.2); color: #fca5a5; border-radius: 8px; padding: 4px 10px; font-weight: 700; font-size: 12px; transition: background 0.15s, border-color 0.15s; }
 .sch .tr-clear:hover { border-color: rgba(252, 165, 165, 0.6); background: rgba(252, 165, 165, 0.08); }
+.sch .tr-kind { display: flex; gap: 6px; margin-top: 12px; }
 .sch .tr-count { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-top: 14px; }
 .sch .tr-step { font-weight: 700; font-size: 13px; }
 .sch .tr-count-btns { display: flex; gap: 6px; }
