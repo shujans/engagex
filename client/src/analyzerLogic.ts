@@ -522,8 +522,15 @@ export type QueueState = { links: ParsedLink[]; doneIds: string[] };
 
 /** Last "Send to Comments" summary: how many links were sent vs
     skipped (already engaged). Shown as a short note in the Analyzer and
-    the Comments tab until the next send. */
-export type LastSend = { sent: number; skipped: number; at: number };
+    the Comments tab until the next send. skippedUrls holds the exact
+    URLs that were skipped, in send order, so the user can check them —
+    its length always equals skipped. */
+export type LastSend = {
+  sent: number;
+  skipped: number;
+  at: number;
+  skippedUrls: string[];
+};
 
 export function pendingQueueLinks(q: QueueState): ParsedLink[] {
   const done = new Set(q.doneIds);
@@ -550,6 +557,15 @@ export function appendToQueue(
   const seen = new Set([...q.links.map((l) => l.id), ...q.doneIds]);
   const fresh = links.filter((l) => !seen.has(l.id));
   return { next: { links: [...q.links, ...fresh], doneIds: q.doneIds }, added: fresh.length };
+}
+
+/** The links appendToQueue would skip (already queued or already
+    engaged) — the exact same `seen` set, so skippedQueueLinks(q, links)
+    and appendToQueue(q, links) never disagree about which links were
+    skipped. */
+export function skippedQueueLinks(q: QueueState, links: ParsedLink[]): ParsedLink[] {
+  const seen = new Set([...q.links.map((l) => l.id), ...q.doneIds]);
+  return links.filter((l) => seen.has(l.id));
 }
 
 /* ---- Engagement history ---- */

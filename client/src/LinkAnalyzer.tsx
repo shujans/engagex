@@ -26,6 +26,7 @@ import {
 } from "./analyzerLogic";
 import { resolveSelectedGroup, type Group } from "./manageLogic";
 import { normalizeUsername } from "./authLogic";
+import { SkippedLinksList } from "./SkippedLinksList";
 
 const CUSTOM = "__custom__";
 
@@ -642,6 +643,7 @@ export function LinkAnalyzer({
                     {t("common.skippedEngaged", { n: fmt(lastSend.skipped) })}
                   </p>
                 )}
+                <SkippedLinksList lastSend={lastSend} copyText={copyText} />
               </section>
 
               <section className="card" aria-labelledby="h-groups">

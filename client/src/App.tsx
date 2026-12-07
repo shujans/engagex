@@ -23,6 +23,7 @@ import {
   minutesUntilNextSession,
   pendingQueueLinks,
   queueBatch,
+  skippedQueueLinks,
   todayBatches,
   type AnalyzerBatch,
   type EngagedEntry,
@@ -32,6 +33,7 @@ import {
   type SessionId,
 } from "./analyzerLogic";
 import { LinkAnalyzer, loadBatches } from "./LinkAnalyzer";
+import { SkippedLinksList } from "./SkippedLinksList";
 import { AuthPage } from "./AuthPage";
 import { fetchProfile, isSupabaseConfigured, supabase } from "./supabaseClient";
 import type { AuthProfile } from "./authLogic";
@@ -253,7 +255,12 @@ function loadLastSend(): LastSend | null {
     ) {
       return null;
     }
-    return { sent: s.sent, skipped: s.skipped, at: s.at };
+    // Records saved before skippedUrls existed have no list; the note
+    // still shows, and the next send replaces the record.
+    const skippedUrls = Array.isArray(s.skippedUrls)
+      ? (s.skippedUrls as unknown[]).filter((u): u is string => typeof u === "string")
+      : [];
+    return { sent: s.sent, skipped: s.skipped, at: s.at, skippedUrls };
   } catch {
     return null;
   }
@@ -1011,10 +1018,14 @@ export function App() {
   const handleSendToComments = useCallback(
     (cleanLinks: ParsedLink[]) => {
       const { next, added } = appendToQueue(queue, cleanLinks);
+      // The exact links appendToQueue filtered out as already engaged —
+      // same filter, so the list always matches the skipped count.
+      const skippedLinks = skippedQueueLinks(queue, cleanLinks);
       const summary: LastSend = {
         sent: added,
-        skipped: cleanLinks.length - added,
+        skipped: skippedLinks.length,
         at: Date.now(),
+        skippedUrls: skippedLinks.map((l) => l.url),
       };
       setLastSend(summary);
       persistLastSend(summary);
@@ -1444,6 +1455,7 @@ export function App() {
               {t("common.skippedEngaged", { n: fmt(lastSend.skipped) })}
             </p>
           )}
+          <SkippedLinksList lastSend={lastSend} copyText={copyText} />
           <div className="row grow" style={{ marginTop: 6 }}>
             <div>
               <label className="flabel" htmlFor="tone">
