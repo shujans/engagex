@@ -951,6 +951,22 @@ export const STRINGS = {
     sw: "Nakili",
     ha: "Kwafi",
   },
+  "rc.copyLink": {
+    en: "Copy link",
+    bn: "লিংক কপি করো",
+    zh: "复制链接",
+    hi: "लिंक कॉपी करें",
+    sw: "Nakili kiungo",
+    ha: "Kwafi hanyoyi",
+  },
+  "rc.linkCopied": {
+    en: "Copied",
+    bn: "কপি হয়েছে",
+    zh: "已复制",
+    hi: "कॉपी हो गया",
+    sw: "Imenakiliwa",
+    ha: "An kwafe",
+  },
   "rc.regen": {
     en: "Make another",
     bn: "আরেকটা বানাও",

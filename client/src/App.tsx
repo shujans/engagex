@@ -206,6 +206,35 @@ function persistDoneMap(m: DoneMap) {
   }
 }
 
+/* Link-copied marks persist across reloads, keyed by tweet id. This is
+   the per-card "Copy link" button in the card footer (copies the tweet
+   URL itself, not the comment) — separate from the copied-comment marks
+   above, so it never interferes with the card's copied/done states. */
+const LINK_COPIED_LS = "xcb-link-copied";
+type LinkCopiedMap = Record<string, boolean>;
+function loadLinkCopiedMap(): LinkCopiedMap {
+  try {
+    const raw = window.localStorage.getItem(LINK_COPIED_LS);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out: LinkCopiedMap = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (v === true) out[k] = true;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+function persistLinkCopiedMap(m: LinkCopiedMap) {
+  try {
+    window.localStorage.setItem(LINK_COPIED_LS, JSON.stringify(m));
+  } catch {
+    /* storage unavailable — marks just won't persist */
+  }
+}
+
 /* Last "Send to Comments" summary: how many links were sent vs skipped
    (already engaged). Shown as a short note in the Analyzer and the
    Comments tab until the next send; skipped = 0 shows nothing. */
@@ -581,6 +610,7 @@ export function App() {
   const [copiedMap, setCopiedMap] = useState<CopiedMap>(loadCopiedMap);
   const [visitedMap, setVisitedMap] = useState<VisitedMap>(loadVisitedMap);
   const [doneMap, setDoneMap] = useState<DoneMap>(loadDoneMap);
+  const [linkCopiedMap, setLinkCopiedMap] = useState<LinkCopiedMap>(loadLinkCopiedMap);
   const [lastSend, setLastSend] = useState<LastSend | null>(loadLastSend);
   /* Session-end leftover prompt: {n} pending links + minutes until the
      next session start, at the moment the rollover was detected. */
@@ -632,6 +662,15 @@ export function App() {
       if (next[id]) delete next[id];
       else next[id] = true;
       persistDoneMap(next);
+      return next;
+    });
+  }, []);
+  const markLinkCopied = useCallback((id: string) => {
+    if (!id || id === "raw") return;
+    setLinkCopiedMap((prev) => {
+      if (prev[id]) return prev;
+      const next = { ...prev, [id]: true };
+      persistLinkCopiedMap(next);
       return next;
     });
   }, []);
@@ -1108,6 +1147,14 @@ export function App() {
     markCopied(item.id, item.comment);
   };
 
+  /* Per-card "Copy link": copies the card's tweet URL (not the comment),
+     then marks the link copied. Uses the same clipboard + fallback path
+     as the comment copy, so it works where the Clipboard API is missing. */
+  const handleCopyLink = async (item: Item) => {
+    await copyText(item.url);
+    markLinkCopied(item.id);
+  };
+
   const handleRegen = async (item: Item) => {
     if (item.working) return;
     patchItem(item.uid, { working: true });
@@ -1178,13 +1225,15 @@ export function App() {
     ready.forEach((i) => markCopied(i.id, i.comment));
   };
 
-  /* The reset also clears the visited marks (and their red cards) —
-     the same button that clears the copied marks. */
+  /* The reset also clears the visited marks (and their red cards) and
+     the link-copied marks — the same button that clears the copied marks. */
   const handleResetCopied = () => {
     setCopiedMap({});
     persistCopiedMap({});
     setVisitedMap({});
     persistVisitedMap({});
+    setLinkCopiedMap({});
+    persistLinkCopiedMap({});
     setItems((prev) => prev.map((i) => ({ ...i, copied: false })));
     toast(t("t.copiedMarksCleared"));
   };
@@ -1646,7 +1695,7 @@ export function App() {
               className="btn small"
               type="button"
               onClick={handleResetCopied}
-              disabled={copiedCount === 0 && Object.keys(copiedMap).length === 0 && Object.keys(visitedMap).length === 0}
+              disabled={copiedCount === 0 && Object.keys(copiedMap).length === 0 && Object.keys(visitedMap).length === 0 && Object.keys(linkCopiedMap).length === 0}
             >
               {t("c.clearCopied")}
             </button>
@@ -1679,9 +1728,11 @@ export function App() {
                     item={item}
                     visited={!!visitedMap[item.id]}
                     done={!!doneMap[item.id]}
+                    linkCopied={!!linkCopiedMap[item.id]}
                     customProviders={customProviders}
                     onVisit={() => markVisited(item.id)}
                     onCopy={() => handleCopy(item)}
+                    onCopyLink={() => handleCopyLink(item)}
                     onRegen={() => handleRegen(item)}
                     onRetry={() => handleRetry(item)}
                     onManual={(text) => handleManual(item, text)}
@@ -1878,9 +1929,11 @@ function ResultCard({
   item,
   visited,
   done,
+  linkCopied,
   customProviders,
   onVisit,
   onCopy,
+  onCopyLink,
   onRegen,
   onRetry,
   onManual,
@@ -1889,9 +1942,11 @@ function ResultCard({
   item: Item;
   visited: boolean;
   done: boolean;
+  linkCopied: boolean;
   customProviders: CustomProvider[];
   onVisit: () => void;
   onCopy: () => void;
+  onCopyLink: () => void;
   onRegen: () => void;
   onRetry: () => void;
   onManual: (text: string) => void;
@@ -2023,6 +2078,13 @@ function ResultCard({
           {visited && <span className="visited-mark">{t("rc.seen")}</span>}
           <button className="btn small" type="button" onClick={onToggleDone}>
             {done ? t("rc.undoDone") : t("rc.markDone")}
+          </button>
+          <button
+            className={"btn small" + (linkCopied ? " link-copied" : " link-copy")}
+            type="button"
+            onClick={onCopyLink}
+          >
+            {linkCopied ? t("rc.linkCopied") : t("rc.copyLink")}
           </button>
         </div>
       )}
