@@ -360,6 +360,12 @@ details.how li { margin: 4px 0; }
    one row per skipped link — clickable URL, per-row copy button. */
 .skipped-list { margin-top: 8px; border: 1px solid var(--border); border-radius: 10px; padding: 8px 10px; }
 .skipped-list-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 4px; font-size: 13.5px; }
+.skipped-list:not(.open) .skipped-list-head { margin-bottom: 0; }
+/* Collapsed by default: the chevron points right, and rotates down
+   when the list is open. */
+.skipped-chev { display: inline-block; transition: transform .15s ease; margin-right: 4px; }
+.skipped-list.open .skipped-chev { transform: rotate(90deg); }
+.skipped-copy-all-row { display: flex; justify-content: flex-end; margin: 2px 0 4px; }
 .skipped-row { display: flex; align-items: center; gap: 8px; padding: 4px 0; }
 .skipped-row a { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #60a5fa; font-size: 13px; }
 .src-badge { display: inline-flex; align-items: center; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; line-height: 1.6; white-space: nowrap; }

@@ -135,6 +135,22 @@ export const STRINGS = {
     sw: "Viungo vilivyorukwa",
     ha: "Hanyoyin haɗin da aka tsallake",
   },
+  "common.skippedShow": {
+    en: "Show",
+    bn: "দেখাও",
+    zh: "展开",
+    hi: "दिखाएँ",
+    sw: "Onyesha",
+    ha: "Nuna",
+  },
+  "common.skippedHide": {
+    en: "Hide",
+    bn: "লুকাও",
+    zh: "收起",
+    hi: "छिपाएँ",
+    sw: "Ficha",
+    ha: "Ɓoye",
+  },
   "common.copyAllSkipped": {
     en: "Copy all skipped",
     bn: "বাদ দেওয়াগুলো সব কপি করো",
