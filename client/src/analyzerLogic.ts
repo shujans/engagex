@@ -532,6 +532,30 @@ export type LastSend = {
   skippedUrls: string[];
 };
 
+/** The session a timestamp falls in (Asia/Dhaka start-time rule) — the
+    session a send was made in. LastSend stores no group, and one send
+    can span groups, so the group-specific detectSession() cannot apply;
+    the standard start-time rule is the same rule the rollover check,
+    leftover prompt and group-done clearing use, and it covers every
+    minute of the day, so a session is always determined. */
+export function sessionOfTimestamp(at: number): SessionId {
+  return currentSessionId(new Date(at));
+}
+
+/** Is a last-send record stale — its session has ended? The send's
+    session instance is (session, session-day): the session must still
+    be the running one and the session-day must still be today's. The
+    day check matters at 06:00, where the session label stays S1 but
+    the day turns over, and across midnight, where S4 spans two
+    calendar dates but keeps one session-day. */
+export function isLastSendStale(s: LastSend, now = new Date()): boolean {
+  const at = new Date(s.at);
+  return (
+    currentSessionId(at) !== currentSessionId(now) ||
+    sessionDay(at) !== sessionDay(now)
+  );
+}
+
 export function pendingQueueLinks(q: QueueState): ParsedLink[] {
   const done = new Set(q.doneIds);
   return q.links.filter((l) => !done.has(l.id));

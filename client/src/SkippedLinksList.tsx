@@ -1,6 +1,17 @@
 import { useState } from "react";
-import type { LastSend } from "./analyzerLogic";
+import { sessionOfTimestamp, type LastSend } from "./analyzerLogic";
 import { useLang } from "./i18n";
+
+/** "7:42 PM" in Asia/Dhaka, 12-hour clock — the app's session-time
+    style (see s.times). Digits are localized by the caller's fmt(). */
+function dhakaTime12(at: number): string {
+  return new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Dhaka",
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).format(new Date(at));
+}
 
 /** The skipped links of the last "Send to Comments", shown separately
     under the skipped note so the user can check whether each one was
@@ -45,9 +56,16 @@ export function SkippedLinksList({
   return (
     <div className={"skipped-list" + (open ? " open" : "")}>
       <div className="skipped-list-head">
-        <b>
-          {t("common.skippedLinksTitle")} ({fmt(urls.length)})
-        </b>
+        <span className="skipped-list-title">
+          <b>
+            {t("common.skippedLinksTitle")} ({fmt(urls.length)})
+          </b>
+          {/* When the links were added: session + Dhaka time of the
+              send. In the head row so it shows collapsed and expanded. */}
+          <span className="skipped-list-when">
+            {sessionOfTimestamp(lastSend.at)} · {fmt(dhakaTime12(lastSend.at))}
+          </span>
+        </span>
         <button
           className="btn small ghost"
           type="button"

@@ -19,6 +19,7 @@ import {
   appendToQueue,
   completeGroups,
   currentSessionId,
+  isLastSendStale,
   markQueueBatchDone,
   minutesUntilNextSession,
   pendingQueueLinks,
@@ -270,6 +271,17 @@ function persistLastSend(s: LastSend) {
     window.localStorage.setItem(LAST_SEND_LS, JSON.stringify(s));
   } catch {
     /* storage unavailable — the note just won't persist */
+  }
+}
+
+/* Drop the last-send record entirely — the skipped note and list
+   disappear in both tabs. removeItem goes through the sync hook, so
+   the cloud row is deleted too (sync.ts flushKey). */
+function clearLastSend() {
+  try {
+    window.localStorage.removeItem(LAST_SEND_LS);
+  } catch {
+    /* storage unavailable — nothing to clear */
   }
 }
 
@@ -757,6 +769,24 @@ export function App() {
   const queueRef = useRef(queue);
   queueRef.current = queue;
   const lastSessionRef = useRef<SessionId>(currentSessionId(new Date()));
+  /* The staleness check reads the live last-send record, so it goes
+     through a ref (the 60s interval is created once). */
+  const lastSendRef = useRef(lastSend);
+  lastSendRef.current = lastSend;
+
+  /* Skipped list auto-remove on load: a record saved in an ended
+     session (the tab was closed over a rollover) is dropped at once,
+     so the note and list never outlive their session. */
+  useEffect(() => {
+    setLastSend((prev) => {
+      if (prev && isLastSendStale(prev)) {
+        clearLastSend();
+        return null;
+      }
+      return prev;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   /* Session-end leftover prompt: every 60s, check whether the current
      session changed (rollover). If the finished session still has
@@ -766,6 +796,15 @@ export function App() {
     const id = window.setInterval(() => {
       setNowTick((x) => x + 1);
       const now = new Date();
+      /* Skipped list auto-remove: the record belongs to one session —
+         once that session has ended, the note and list go away on their
+         own, in both tabs. Checked on every tick (not just on
+         rollover) so the 06:00 day turnover is caught too — the
+         session label stays S1 there, but the session-day changes. */
+      if (lastSendRef.current && isLastSendStale(lastSendRef.current, now)) {
+        clearLastSend();
+        setLastSend(null);
+      }
       const cur = currentSessionId(now);
       const prev = lastSessionRef.current;
       if (cur === prev) return;
