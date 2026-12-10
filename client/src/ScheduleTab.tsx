@@ -16,8 +16,8 @@ import {
   LS_COP,
   LS_PAGE,
   LS_DIST_GROUPS,
-  LS_DIST_SESSIONS,
-  LS_DIST_SESSIONS_SMALL,
+  LS_DIST_GROUP_SESSIONS,
+  LS_DIST_GROUP_SESSIONS_SMALL,
   LS_PLAN_SMALL,
   LS_SUB_SMALL,
   LS_COP_SMALL,
@@ -30,10 +30,13 @@ import {
   dhakaKey,
   dhakaNow,
   dayStats,
+  distGroupSessions,
   distSelectedGroups,
   ensurePlanLines,
   fmtDur,
   fmtEngDate,
+  fmtTime,
+  groupSessionNums,
   migrateCheckMap,
   planLineKey,
   planText,
@@ -48,7 +51,7 @@ import {
   type Plan,
   type ScheduleData,
 } from "./scheduleLogic";
-import { DEFAULT_NEW_SESSIONS, groupIdFor, type Group } from "./manageLogic";
+import { DEFAULT_NEW_SESSIONS, groupIdFor, hhmmToMin, type Group } from "./manageLogic";
 
 const COPY_SVG = (
   <svg
@@ -130,21 +133,21 @@ type DistKind = "big" | "small";
     so the two panels never share a plan, a tick, or a selection. */
 const DIST_KEYS: Record<
   DistKind,
-  { plan: string; sub: string; cop: string; groups: string; sessions: string }
+  { plan: string; sub: string; cop: string; groups: string; groupSessions: string }
 > = {
   big: {
     plan: LS_PLAN,
     sub: LS_SUB,
     cop: LS_COP,
     groups: LS_DIST_GROUPS,
-    sessions: LS_DIST_SESSIONS,
+    groupSessions: LS_DIST_GROUP_SESSIONS,
   },
   small: {
     plan: LS_PLAN_SMALL,
     sub: LS_SUB_SMALL,
     cop: LS_COP_SMALL,
     groups: LS_DIST_GROUPS_SMALL,
-    sessions: LS_DIST_SESSIONS_SMALL,
+    groupSessions: LS_DIST_GROUP_SESSIONS_SMALL,
   },
 };
 
@@ -154,8 +157,8 @@ type DistTracker = {
   copiedToday: Record<string, boolean>;
   deselectedToday: string[];
   selectedGroups: Group[];
-  selectedSessions: number[];
-  toggleDistSession: (s: number) => void;
+  groupSessions: (g: Group) => number[];
+  toggleDistGroupSession: (groupId: string, s: number) => void;
   linkCount: number;
   fields: string[];
   hint: string;
@@ -242,35 +245,54 @@ function useDistTracker(
     setDistGroupsStore(next);
     saveJson(keys.groups, next);
   };
-  /* Distribution session selection — selected session numbers
-     (1..4), per day (06:00 AM boundary, same day key as the group
-     selection). No record for today means all four selected, so
-     existing behaviour is preserved unless he unchecks. At least
-     one session must stay selected. */
-  const [distSessionsStore, setDistSessionsStore] = useState<Record<string, number[]>>(() =>
-    loadJson(keys.sessions, {}),
-  );
-  const selectedSessions: number[] = useMemo(() => {
-    const raw = distSessionsStore[todayKey];
-    if (!raw || !raw.length) return [1, 2, 3, 4];
-    const clean = [...new Set(raw.filter((s) => s >= 1 && s <= 4))].sort((a, b) => a - b);
-    return clean.length ? clean : [1, 2, 3, 4];
-  }, [distSessionsStore, todayKey]);
-  const toggleDistSession = (s: number) => {
-    if (selectedSessions.includes(s)) {
-      if (selectedSessions.length <= 1) {
+  /* Distribution per-group session selection — deselected session
+     numbers per group id, per day (06:00 AM boundary, same day key
+     as the group selection). No record for a group means all of that
+     group's own sessions selected, so a new group or a group that
+     gained a session defaults to all sessions. At least one session
+     must stay selected per group. */
+  const [distGroupSessionsStore, setDistGroupSessionsStore] = useState<
+    Record<string, Record<string, number[]>>
+  >(() => loadJson(keys.groupSessions, {}));
+  /* One-time cleanup of the removed global session picker keys, so
+     no stale key lingers in this browser. */
+  useEffect(() => {
+    try {
+      localStorage.removeItem("engagement-dist-sessions-v1");
+      localStorage.removeItem("engagement-dist-sessions-small-v1");
+    } catch {
+      /* storage unavailable — nothing to clean */
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  const groupSessionsToday: Record<string, number[]> =
+    distGroupSessionsStore[todayKey] ?? {};
+  const groupSessions = (g: Group): number[] =>
+    distGroupSessions(g, groupSessionsToday[g.id] ?? []);
+  const toggleDistGroupSession = (groupId: string, s: number) => {
+    const g = kindGroups.find((x) => x.id === groupId);
+    if (!g) return;
+    const cur = groupSessions(g);
+    if (cur.includes(s)) {
+      if (cur.length <= 1) {
         setHint(t("sch.distOneSession"));
         return;
       }
-      const next = selectedSessions.filter((x) => x !== s);
-      const store = pruneDays({ ...distSessionsStore, [todayKey]: next });
-      setDistSessionsStore(store);
-      saveJson(keys.sessions, store);
+      const next = {
+        ...groupSessionsToday,
+        [groupId]: [...(groupSessionsToday[groupId] ?? []), s],
+      };
+      const store = pruneDays({ ...distGroupSessionsStore, [todayKey]: next });
+      setDistGroupSessionsStore(store);
+      saveJson(keys.groupSessions, store);
     } else {
-      const next = [...selectedSessions, s].sort((a, b) => a - b);
-      const store = pruneDays({ ...distSessionsStore, [todayKey]: next });
-      setDistSessionsStore(store);
-      saveJson(keys.sessions, store);
+      const off = (groupSessionsToday[groupId] ?? []).filter((x) => x !== s);
+      const next = { ...groupSessionsToday };
+      if (off.length) next[groupId] = off;
+      else delete next[groupId];
+      const store = pruneDays({ ...distGroupSessionsStore, [todayKey]: next });
+      setDistGroupSessionsStore(store);
+      saveJson(keys.groupSessions, store);
     }
   };
   /* Manual group add in Step 2 — same rules as the Manage tab's add:
@@ -385,15 +407,13 @@ function useDistTracker(
       setHint(t("sch.distSelectOne"));
       return;
     }
-    if (!selectedSessions.length) {
-      setHint(t("sch.distOneSession"));
-      return;
-    }
     /* The plan is built from the SELECTED groups only — a muted
-       group stays out of today's plan — and from the SELECTED
-       sessions only. The plan is a frozen snapshot, so changing
-       the selection later never rewrites it. */
-    savePlan(buildPlan(links, selectedGroups, selectedSessions));
+       group stays out of today's plan — and each group only in its
+       OWN selected sessions. The plan is a frozen snapshot, so
+       changing the selection later never rewrites it. */
+    const sessionsByGroup: Record<string, number[]> = {};
+    for (const g of selectedGroups) sessionsByGroup[g.id] = groupSessions(g);
+    savePlan(buildPlan(links, selectedGroups, sessionsByGroup));
     clearSubmitted();
     clearCopied();
     setHint("Distribution done. See below which link goes to which group and when.");
@@ -435,8 +455,8 @@ function useDistTracker(
     copiedToday,
     deselectedToday,
     selectedGroups,
-    selectedSessions,
-    toggleDistSession,
+    groupSessions,
+    toggleDistGroupSession,
     linkCount,
     fields,
     hint,
@@ -532,8 +552,8 @@ export function ScheduleTab({
     copiedToday,
     deselectedToday,
     selectedGroups,
-    selectedSessions,
-    toggleDistSession,
+    groupSessions,
+    toggleDistGroupSession,
     linkCount,
     fields,
     hint,
@@ -878,18 +898,43 @@ export function ScheduleTab({
                 </span>
               </div>
               <div className="tr-step2">{t("sch.distGroups")}</div>
-              <div className="tr-groups">
+              <div className="tr-group-rows">
                 {distGroups.map((g) => {
                   const on = !deselectedToday.includes(g.id);
+                  const sess = groupSessions(g);
                   return (
-                    <label key={g.id} className={"tr-group-pick" + (on ? " sel" : "")}>
-                      <input
-                        type="checkbox"
-                        checked={on}
-                        onChange={() => toggleDistGroup(g.id)}
-                      />
-                      {g.name}
-                    </label>
+                    <div key={g.id} className="tr-group-row">
+                      <label className={"tr-group-pick" + (on ? " sel" : "")}>
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={() => toggleDistGroup(g.id)}
+                        />
+                        {g.name}
+                      </label>
+                      {on && (
+                        <span className="tr-sess-picks">
+                          {groupSessionNums(g).map((s) => {
+                            const sOn = sess.includes(s);
+                            const start = fmtTime(hhmmToMin(g.sessions[s - 1].start));
+                            return (
+                              <label
+                                key={s}
+                                className={"tr-sess-pick" + (sOn ? " sel" : "")}
+                                title={"S" + s + " · " + start}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={sOn}
+                                  onChange={() => toggleDistGroupSession(g.id, s)}
+                                />
+                                S{s}
+                              </label>
+                            );
+                          })}
+                        </span>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -922,22 +967,6 @@ export function ScheduleTab({
                     />
                   </div>
                 ))}
-              </div>
-              <div className="tr-step2">{t("sch.distSessions")}</div>
-              <div className="tr-groups">
-                {[1, 2, 3, 4].map((s) => {
-                  const on = selectedSessions.includes(s);
-                  return (
-                    <label key={s} className={"tr-group-pick" + (on ? " sel" : "")}>
-                      <input
-                        type="checkbox"
-                        checked={on}
-                        onChange={() => toggleDistSession(s)}
-                      />
-                      S{s} · {WINDOWS[s].split(" – ")[0]}
-                    </label>
-                  );
-                })}
               </div>
               <div className="tr-actions">
                 <button

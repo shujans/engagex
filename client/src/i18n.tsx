@@ -1614,12 +1614,12 @@ export const STRINGS = {
     ha: "Ƙarama ƙungiya",
   },
   "sch.distGroups": {
-    en: "Step 2 · Which groups today?",
-    bn: "ধাপ ২ · আজ কোন গ্রুপগুলোতে?",
-    zh: "第 2 步 · 今天分发到哪些群组？",
-    hi: "चरण 2 · आज किन समूहों में?",
-    sw: "Hatua ya 2 · Vikundi gani leo?",
-    ha: "Mataki na 2 · Waɗanne ƙungiyoyi yau?",
+    en: "Step 2 · Which groups and sessions today?",
+    bn: "ধাপ ২ · আজ কোন গ্রুপে কোন সেশনে?",
+    zh: "第 2 步 · 今天分发到哪些群组和时段？",
+    hi: "चरण 2 · आज किन समूहों और किन सत्रों में?",
+    sw: "Hatua ya 2 · Vikundi na vipindi gani leo?",
+    ha: "Mataki na 2 · Waɗanne ƙungiyoyi da zamanai yau?",
   },
   "sch.distAddGroupPh": {
     en: "New group name",
@@ -1652,14 +1652,6 @@ export const STRINGS = {
     hi: "वितरित करने के लिए कम से कम एक समूह चुनें।",
     sw: "Chagua angalau kikundi kimoja ili kusambaza.",
     ha: "Zaɓi aƙalla ƙungiya ɗaya don rarrabawa.",
-  },
-  "sch.distSessions": {
-    en: "Step 4 · Which sessions today?",
-    bn: "ধাপ ৪ · আজ কোন সেশনগুলোতে?",
-    zh: "第 4 步 · 今天分发到哪些时段？",
-    hi: "चरण 4 · आज किन सत्रों में?",
-    sw: "Hatua ya 4 · Vipindi gani leo?",
-    ha: "Mataki na 4 · Waɗanne zamanai yau?",
   },
   "sch.distOneSession": {
     en: "Select at least one session.",

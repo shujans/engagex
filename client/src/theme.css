@@ -729,6 +729,16 @@ details.how li { margin: 4px 0; }
 .sch .tr-group-pick:hover { background: #2b3a55; }
 .sch .tr-group-pick.sel { background: #3b82f6; color: #fff; border-color: #3b82f6; }
 .sch .tr-group-pick input { accent-color: #fff; margin: 0; cursor: pointer; }
+/* Per-group session picks in Step 2: one row per group — the group
+   chip with that group's own S1..S4 mini-chips attached. Only the
+   sessions the group actually has are shown. */
+.sch .tr-group-rows { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.sch .tr-group-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sch .tr-sess-picks { display: flex; flex-wrap: wrap; gap: 4px; }
+.sch .tr-sess-pick { display: flex; align-items: center; gap: 4px; background: #0f172a; color: #94a3b8; border: 1px solid #334155; border-radius: 6px; padding: 3px 8px; font-weight: 700; font-size: 12px; cursor: pointer; transition: background 0.15s, border-color 0.15s, color 0.15s; }
+.sch .tr-sess-pick:hover { background: #1e293b; }
+.sch .tr-sess-pick.sel { background: #3b82f6; color: #fff; border-color: #3b82f6; }
+.sch .tr-sess-pick input { accent-color: #fff; margin: 0; cursor: pointer; }
 .sch .tr-addgroup { display: flex; gap: 6px; margin-top: 6px; }
 .sch .tr-addgroup input { flex: 1; background: rgba(0, 0, 0, 0.35); border: 1px solid rgba(255, 255, 255, 0.14); border-radius: 8px; color: #fff; padding: 6px 9px; font-family: inherit; font-size: 13px; }
 .sch .tr-addgroup input:focus { outline: none; border-color: #a855f7; }

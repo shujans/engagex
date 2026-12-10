@@ -25,12 +25,15 @@ export const LS_PAGE = "engagement-page-v1";
     (06:00 AM boundary — same day key as the plan). No record for a
     day means all selected. */
 export const LS_DIST_GROUPS = "engagement-dist-groups-v1";
-/** Distribution session selection: selected session numbers (1..4),
-    per day (06:00 AM boundary — same day key as the group
-    selection). No record for a day means all four sessions selected.
-    Separate keys per panel, like the group selection. */
-export const LS_DIST_SESSIONS = "engagement-dist-sessions-v1";
-export const LS_DIST_SESSIONS_SMALL = "engagement-dist-sessions-small-v1";
+/** Distribution per-group session selection: deselected session
+    numbers (1..4) per group id, per day (06:00 AM boundary — same
+    day key as the group selection). No record for a group means all
+    of that group's own sessions selected. Separate keys per panel,
+    like the group selection. (Replaces the removed global session
+    picker keys engagement-dist-sessions-v1 /
+    engagement-dist-sessions-small-v1.) */
+export const LS_DIST_GROUP_SESSIONS = "engagement-dist-group-sessions-v1";
+export const LS_DIST_GROUP_SESSIONS_SMALL = "engagement-dist-group-sessions-small-v1";
 /** Small Group distribution — a fully separate tracker with its own
     per-day state (same shapes and 06:00 AM boundary as the Big one),
     so the two panels never share a plan, a tick, or a selection. */
@@ -385,6 +388,24 @@ export function distSelectedGroups(
   return list.filter((g) => !off.has(g.id));
 }
 
+/** The session numbers a group actually has: 1..sessions.length.
+    A group with fewer than 4 simply has no later sessions — never
+    hardcode "no S4" per group name. */
+export function groupSessionNums(g: Group): number[] {
+  return g.sessions.map((_, i) => i + 1);
+}
+
+/** Selected sessions for one group: its own sessions minus the
+    deselected ones stored for today. A group with everything
+    deselected (e.g. stale stored data) falls back to all of its own
+    sessions, so a group can never end up with no session. */
+export function distGroupSessions(g: Group, deselected: readonly number[]): number[] {
+  const avail = groupSessionNums(g);
+  const off = new Set(deselected);
+  const sel = avail.filter((s) => !off.has(s));
+  return sel.length ? sel : avail;
+}
+
 function shuffle<T>(a: T[]): T[] {
   const arr = a.slice();
   for (let i = arr.length - 1; i > 0; i--) {
@@ -396,54 +417,77 @@ function shuffle<T>(a: T[]): T[] {
   return arr;
 }
 
-/** Random Latin-rectangle plan over the SELECTED sessions only.
-    `sessions` is the user-picked session list (1..4); when omitted
-    or empty it falls back to the old rule — the first N sessions
-    (S1..SN), so Session 4 (12 AM) only appears with 4 links. With
-    S selected sessions, n links and G groups the rectangle is SxG
-    cells: every link visits every group at most once per day (a link
-    may still appear in 2 groups in one session when G > n, as
-    before), every selected session is used, and a group with fewer
-    sessions than the session being filled simply has no cell there
-    (e.g. no S4). Every link appears at least once whenever S+G >=
-    n+1 — true for all normal group counts — the only exception is
-    the degenerate S=1, G=1, n>1 case, where there is literally one
-    cell and only one link can be placed without repeating a
-    link/group pair. The first group stays first in the column
-    order, as before. */
+/** Random Latin-rectangle plan over each group's OWN selected
+    sessions. `sessionsByGroup` maps group id → that group's chosen
+    session numbers (1..4); a group with no entry uses all of its own
+    sessions. Rules, per group: the group appears ONLY in its chosen
+    sessions, at most one link per session, and each link visits each
+    group at most once per day — so a group with k chosen sessions
+    gets min(k, n) links, placed in its earliest chosen sessions in
+    time order (when a group has fewer chosen sessions than links it
+    simply gets fewer links that day; when it has more, only its
+    earliest n are used). Links are dealt round-robin from a shuffled
+    order across the cells (session first, then group order), skipping
+    links the group already has — so every link is placed whenever
+    the plan has at least n cells in total. The first group stays
+    first in the column order, as before. */
 export function buildPlan(
   links: string[],
   list: readonly Group[],
-  sessions?: readonly number[],
+  sessionsByGroup?: Record<string, readonly number[]>,
 ): Plan {
   const n = links.length;
   const G = list.length;
-  const sessList =
-    sessions && sessions.length
-      ? [...new Set(sessions.filter((s) => s >= 1 && s <= 4))].sort((a, b) => a - b)
-      : links.map((_, i) => i + 1);
-  const sym = shuffle(links.map((_, i) => i)); // sym[symbol] = link index
+  const sym = shuffle(links.map((_, i) => i)); // sym[position] = link index
   const cols = G > 0 ? [0].concat(shuffle(Array.from({ length: G - 1 }, (_, i) => i + 1))) : []; // group order, first group stays first
-  const rows = shuffle(sessList); // selected sessions, shuffled
   const bySession: Record<number, Record<number, number>> = {};
   for (let s = 1; s <= 4; s++) bySession[s] = {};
   const byLink: PlanCell[][] = [];
   for (let li = 0; li < n; li++) byLink.push([]);
   const lines: PlanLine[] = [];
-  for (let r = 0; r < sessList.length; r++) {
-    const sess = rows[r];
+  // Per group: its chosen sessions, in time order, capped at n so a
+  // link never visits the same group twice in one day.
+  const useSessions: Record<number, number[]> = {};
+  for (let c = 0; c < G; c++) {
+    const gi = cols[c];
+    const g = list[gi];
+    if (!g) continue;
+    const chosen = sessionsByGroup?.[g.id];
+    const avail = chosen?.length
+      ? [...new Set(chosen.filter((s) => s >= 1 && s <= g.sessions.length))].sort(
+          (a, b) => a - b,
+        )
+      : groupSessionNums(g);
+    useSessions[gi] = avail.slice(0, n);
+  }
+  // Deal links round-robin over the cells, session first then group
+  // order, skipping links the group already has that day.
+  const usedByGroup = new Map<number, Set<number>>();
+  let p = 0;
+  for (let s = 1; s <= 4; s++) {
     for (let c = 0; c < G; c++) {
       const gi = cols[c];
       const g = list[gi];
-      if (!g || g.sessions.length < sess) continue; // this group has no such session
-      const symbol = (r + c) % n;
-      const li = sym[symbol];
-      bySession[sess][gi] = li;
-      byLink[li].push({ gi, sess });
+      if (!g || !useSessions[gi]?.includes(s)) continue;
+      const used = usedByGroup.get(gi) ?? new Set<number>();
+      let li: number | null = null;
+      for (let k = 0; k < n; k++) {
+        const cand = sym[(p + k) % n];
+        if (!used.has(cand)) {
+          li = cand;
+          p = (p + k + 1) % n;
+          break;
+        }
+      }
+      if (li === null) continue; // group already has every link — cannot place without a repeat
+      used.add(li);
+      usedByGroup.set(gi, used);
+      bySession[s][gi] = li;
+      byLink[li].push({ gi, sess: s });
       lines.push({
-        sess,
+        sess: s,
         group: g.name,
-        time: fmtTime(hhmmToMin(g.sessions[sess - 1].start)),
+        time: fmtTime(hhmmToMin(g.sessions[s - 1].start)),
         url: links[li],
       });
     }
