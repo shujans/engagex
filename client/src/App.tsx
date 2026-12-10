@@ -26,6 +26,7 @@ import {
   queueBatch,
   skippedQueueLinks,
   todayBatches,
+  toggleDoneIds,
   type AnalyzerBatch,
   type EngagedEntry,
   type LastSend,
@@ -648,6 +649,16 @@ export function App() {
     persistKey(OPENAI_KEY_LS, v);
   }, []);
 
+  /* Defined up here because toggleDone (below) closes over setQueue. */
+  const setQueue = useCallback((q: QueueState) => {
+    setQueueState(q);
+    persistQueue(q);
+  }, []);
+  const setEngagedHistory = useCallback((h: EngagedEntry[]) => {
+    setEngagedHistoryState(h);
+    persistEngagedHistory(h);
+  }, []);
+
   const markCopied = useCallback((id: string, comment: string) => {
     if (!id || id === "raw") return;
     setCopiedMap((prev) => {
@@ -676,6 +687,7 @@ export function App() {
   }, []);
   const toggleDone = useCallback((id: string) => {
     if (!id || id === "raw") return;
+    const turnOn = !doneMap[id];
     setDoneMap((prev) => {
       const next = { ...prev };
       if (next[id]) delete next[id];
@@ -683,7 +695,28 @@ export function App() {
       persistDoneMap(next);
       return next;
     });
-  }, []);
+    /* A Done-toggled QUEUED link is engaged: it joins doneIds, so it
+       leaves the pending queue (and counts as skipped on a later
+       re-send) — it is NOT merely visited or generated. Un-toggling
+       brings it back, unless Next 20 already engaged it
+       (engagedHistory). Directly-pasted (non-queued) cards keep the
+       visual mark only, as before — doneIds only ever holds queued
+       ids, so the queue progress counts stay sane. */
+    if (!queue.links.some((l) => l.id === id)) return;
+    const engagedIds = new Set(engagedHistory.map((e) => e.id));
+    const nextQueue = {
+      links: queue.links,
+      doneIds: toggleDoneIds(queue.doneIds, id, turnOn, engagedIds),
+    };
+    setQueue(nextQueue);
+    /* The box shows the pending queue — refresh it, as every other
+       queue mutation does, so the toggled link leaves the box too. */
+    setLinks(
+      pendingQueueLinks(nextQueue)
+        .map((l) => l.url)
+        .join("\n"),
+    );
+  }, [doneMap, queue, engagedHistory, setQueue]);
   const markLinkCopied = useCallback((id: string) => {
     if (!id || id === "raw") return;
     setLinkCopiedMap((prev) => {
@@ -701,15 +734,6 @@ export function App() {
     } catch {
       /* storage unavailable — provider just won't persist */
     }
-  }, []);
-
-  const setQueue = useCallback((q: QueueState) => {
-    setQueueState(q);
-    persistQueue(q);
-  }, []);
-  const setEngagedHistory = useCallback((h: EngagedEntry[]) => {
-    setEngagedHistoryState(h);
-    persistEngagedHistory(h);
   }, []);
 
   /* Queue mode is on while any queued link is still pending. */
@@ -1057,8 +1081,9 @@ export function App() {
   const handleSendToComments = useCallback(
     (cleanLinks: ParsedLink[]) => {
       const { next, added } = appendToQueue(queue, cleanLinks);
-      // The exact links appendToQueue filtered out as already engaged —
-      // same filter, so the list always matches the skipped count.
+      // The links skipped as already ENGAGED (doneIds only) — merely
+      // queued links are not skipped, they stay in the queue, so the
+      // list always holds only truly-engaged links.
       const skippedLinks = skippedQueueLinks(queue, cleanLinks);
       const summary: LastSend = {
         sent: added,

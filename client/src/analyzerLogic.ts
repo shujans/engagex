@@ -583,13 +583,35 @@ export function appendToQueue(
   return { next: { links: [...q.links, ...fresh], doneIds: q.doneIds }, added: fresh.length };
 }
 
-/** The links appendToQueue would skip (already queued or already
-    engaged) — the exact same `seen` set, so skippedQueueLinks(q, links)
-    and appendToQueue(q, links) never disagree about which links were
-    skipped. */
+/** The links this send actually skips because they are already
+    ENGAGED (doneIds — Next 20, or the per-card Done switch, which
+    keeps doneIds in sync). Links merely already queued are NOT
+    skipped: they are already in the queue and stay there, so they
+    must never appear in the skipped note/list. appendToQueue still
+    dedupes against the whole queue (its `seen` set is wider on
+    purpose) — the two functions now deliberately disagree about
+    merely-queued links, because "already in the queue" is not
+    "already engaged". */
 export function skippedQueueLinks(q: QueueState, links: ParsedLink[]): ParsedLink[] {
-  const seen = new Set([...q.links.map((l) => l.id), ...q.doneIds]);
-  return links.filter((l) => seen.has(l.id));
+  const done = new Set(q.doneIds);
+  return links.filter((l) => done.has(l.id));
+}
+
+/** Keep the queue's engagement record in sync with the per-card Done
+    switch: a Done-toggled link is engaged, so it joins doneIds and
+    leaves the pending queue (and counts as skipped on a later
+    re-send). Un-toggling removes it again — unless Next 20 already
+    engaged it (its id is in engagedIds), in which case it stays done. */
+export function toggleDoneIds(
+  doneIds: string[],
+  id: string,
+  turnOn: boolean,
+  engagedIds: ReadonlySet<string>,
+): string[] {
+  const set = new Set(doneIds);
+  if (turnOn) set.add(id);
+  else if (!engagedIds.has(id)) set.delete(id);
+  return [...set];
 }
 
 /* ---- Engagement history ---- */
