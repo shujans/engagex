@@ -16,6 +16,8 @@ import {
   LS_COP,
   LS_PAGE,
   LS_DIST_GROUPS,
+  LS_DIST_SESSIONS,
+  LS_DIST_SESSIONS_SMALL,
   LS_PLAN_SMALL,
   LS_SUB_SMALL,
   LS_COP_SMALL,
@@ -128,14 +130,21 @@ type DistKind = "big" | "small";
     so the two panels never share a plan, a tick, or a selection. */
 const DIST_KEYS: Record<
   DistKind,
-  { plan: string; sub: string; cop: string; groups: string }
+  { plan: string; sub: string; cop: string; groups: string; sessions: string }
 > = {
-  big: { plan: LS_PLAN, sub: LS_SUB, cop: LS_COP, groups: LS_DIST_GROUPS },
+  big: {
+    plan: LS_PLAN,
+    sub: LS_SUB,
+    cop: LS_COP,
+    groups: LS_DIST_GROUPS,
+    sessions: LS_DIST_SESSIONS,
+  },
   small: {
     plan: LS_PLAN_SMALL,
     sub: LS_SUB_SMALL,
     cop: LS_COP_SMALL,
     groups: LS_DIST_GROUPS_SMALL,
+    sessions: LS_DIST_SESSIONS_SMALL,
   },
 };
 
@@ -145,6 +154,8 @@ type DistTracker = {
   copiedToday: Record<string, boolean>;
   deselectedToday: string[];
   selectedGroups: Group[];
+  selectedSessions: number[];
+  toggleDistSession: (s: number) => void;
   linkCount: number;
   fields: string[];
   hint: string;
@@ -230,6 +241,37 @@ function useDistTracker(
     const next = pruneDays({ ...distGroupsStore, [todayKey]: off });
     setDistGroupsStore(next);
     saveJson(keys.groups, next);
+  };
+  /* Distribution session selection — selected session numbers
+     (1..4), per day (06:00 AM boundary, same day key as the group
+     selection). No record for today means all four selected, so
+     existing behaviour is preserved unless he unchecks. At least
+     one session must stay selected. */
+  const [distSessionsStore, setDistSessionsStore] = useState<Record<string, number[]>>(() =>
+    loadJson(keys.sessions, {}),
+  );
+  const selectedSessions: number[] = useMemo(() => {
+    const raw = distSessionsStore[todayKey];
+    if (!raw || !raw.length) return [1, 2, 3, 4];
+    const clean = [...new Set(raw.filter((s) => s >= 1 && s <= 4))].sort((a, b) => a - b);
+    return clean.length ? clean : [1, 2, 3, 4];
+  }, [distSessionsStore, todayKey]);
+  const toggleDistSession = (s: number) => {
+    if (selectedSessions.includes(s)) {
+      if (selectedSessions.length <= 1) {
+        setHint(t("sch.distOneSession"));
+        return;
+      }
+      const next = selectedSessions.filter((x) => x !== s);
+      const store = pruneDays({ ...distSessionsStore, [todayKey]: next });
+      setDistSessionsStore(store);
+      saveJson(keys.sessions, store);
+    } else {
+      const next = [...selectedSessions, s].sort((a, b) => a - b);
+      const store = pruneDays({ ...distSessionsStore, [todayKey]: next });
+      setDistSessionsStore(store);
+      saveJson(keys.sessions, store);
+    }
   };
   /* Manual group add in Step 2 — same rules as the Manage tab's add:
      the panel's kind with the standard default sessions; empty or
@@ -343,10 +385,15 @@ function useDistTracker(
       setHint(t("sch.distSelectOne"));
       return;
     }
+    if (!selectedSessions.length) {
+      setHint(t("sch.distOneSession"));
+      return;
+    }
     /* The plan is built from the SELECTED groups only — a muted
-       group stays out of today's plan. The plan is a frozen snapshot,
-       so changing the selection later never rewrites it. */
-    savePlan(buildPlan(links, selectedGroups));
+       group stays out of today's plan — and from the SELECTED
+       sessions only. The plan is a frozen snapshot, so changing
+       the selection later never rewrites it. */
+    savePlan(buildPlan(links, selectedGroups, selectedSessions));
     clearSubmitted();
     clearCopied();
     setHint("Distribution done. See below which link goes to which group and when.");
@@ -388,6 +435,8 @@ function useDistTracker(
     copiedToday,
     deselectedToday,
     selectedGroups,
+    selectedSessions,
+    toggleDistSession,
     linkCount,
     fields,
     hint,
@@ -483,6 +532,8 @@ export function ScheduleTab({
     copiedToday,
     deselectedToday,
     selectedGroups,
+    selectedSessions,
+    toggleDistSession,
     linkCount,
     fields,
     hint,
@@ -871,6 +922,22 @@ export function ScheduleTab({
                     />
                   </div>
                 ))}
+              </div>
+              <div className="tr-step2">{t("sch.distSessions")}</div>
+              <div className="tr-groups">
+                {[1, 2, 3, 4].map((s) => {
+                  const on = selectedSessions.includes(s);
+                  return (
+                    <label key={s} className={"tr-group-pick" + (on ? " sel" : "")}>
+                      <input
+                        type="checkbox"
+                        checked={on}
+                        onChange={() => toggleDistSession(s)}
+                      />
+                      S{s} · {WINDOWS[s].split(" – ")[0]}
+                    </label>
+                  );
+                })}
               </div>
               <div className="tr-actions">
                 <button

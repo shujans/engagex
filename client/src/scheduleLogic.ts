@@ -25,6 +25,12 @@ export const LS_PAGE = "engagement-page-v1";
     (06:00 AM boundary — same day key as the plan). No record for a
     day means all selected. */
 export const LS_DIST_GROUPS = "engagement-dist-groups-v1";
+/** Distribution session selection: selected session numbers (1..4),
+    per day (06:00 AM boundary — same day key as the group
+    selection). No record for a day means all four sessions selected.
+    Separate keys per panel, like the group selection. */
+export const LS_DIST_SESSIONS = "engagement-dist-sessions-v1";
+export const LS_DIST_SESSIONS_SMALL = "engagement-dist-sessions-small-v1";
 /** Small Group distribution — a fully separate tracker with its own
     per-day state (same shapes and 06:00 AM boundary as the Big one),
     so the two panels never share a plan, a tick, or a selection. */
@@ -390,28 +396,42 @@ function shuffle<T>(a: T[]): T[] {
   return arr;
 }
 
-/** Random Latin-rectangle plan, ported verbatim: N links use only the
-    first N sessions (S1..SN) — Session 4 (12 AM) only with 4 links.
-    Every link visits every group in `list` (the selected groups)
-    exactly once per day; with N<4 a link may appear in 2 groups in
-    the same session (N sessions x G groups = NG cells = NG pairs). A
-    group with fewer sessions than the session being filled simply has
-    no cell there (e.g. no S4), so with 4 links one link skips that
-    group. The first group stays first in the column order, as
-    before. */
-export function buildPlan(links: string[], list: readonly Group[]): Plan {
+/** Random Latin-rectangle plan over the SELECTED sessions only.
+    `sessions` is the user-picked session list (1..4); when omitted
+    or empty it falls back to the old rule — the first N sessions
+    (S1..SN), so Session 4 (12 AM) only appears with 4 links. With
+    S selected sessions, n links and G groups the rectangle is SxG
+    cells: every link visits every group at most once per day (a link
+    may still appear in 2 groups in one session when G > n, as
+    before), every selected session is used, and a group with fewer
+    sessions than the session being filled simply has no cell there
+    (e.g. no S4). Every link appears at least once whenever S+G >=
+    n+1 — true for all normal group counts — the only exception is
+    the degenerate S=1, G=1, n>1 case, where there is literally one
+    cell and only one link can be placed without repeating a
+    link/group pair. The first group stays first in the column
+    order, as before. */
+export function buildPlan(
+  links: string[],
+  list: readonly Group[],
+  sessions?: readonly number[],
+): Plan {
   const n = links.length;
   const G = list.length;
+  const sessList =
+    sessions && sessions.length
+      ? [...new Set(sessions.filter((s) => s >= 1 && s <= 4))].sort((a, b) => a - b)
+      : links.map((_, i) => i + 1);
   const sym = shuffle(links.map((_, i) => i)); // sym[symbol] = link index
   const cols = G > 0 ? [0].concat(shuffle(Array.from({ length: G - 1 }, (_, i) => i + 1))) : []; // group order, first group stays first
-  const rows = shuffle(links.map((_, i) => i)); // first N sessions, shuffled
+  const rows = shuffle(sessList); // selected sessions, shuffled
   const bySession: Record<number, Record<number, number>> = {};
   for (let s = 1; s <= 4; s++) bySession[s] = {};
   const byLink: PlanCell[][] = [];
   for (let li = 0; li < n; li++) byLink.push([]);
   const lines: PlanLine[] = [];
-  for (let r = 0; r < n; r++) {
-    const sess = rows[r] + 1;
+  for (let r = 0; r < sessList.length; r++) {
+    const sess = rows[r];
     for (let c = 0; c < G; c++) {
       const gi = cols[c];
       const g = list[gi];

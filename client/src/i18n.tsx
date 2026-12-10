@@ -1653,6 +1653,22 @@ export const STRINGS = {
     sw: "Chagua angalau kikundi kimoja ili kusambaza.",
     ha: "Zaɓi aƙalla ƙungiya ɗaya don rarrabawa.",
   },
+  "sch.distSessions": {
+    en: "Step 4 · Which sessions today?",
+    bn: "ধাপ ৪ · আজ কোন সেশনগুলোতে?",
+    zh: "第 4 步 · 今天分发到哪些时段？",
+    hi: "चरण 4 · आज किन सत्रों में?",
+    sw: "Hatua ya 4 · Vipindi gani leo?",
+    ha: "Mataki na 4 · Waɗanne zamanai yau?",
+  },
+  "sch.distOneSession": {
+    en: "Select at least one session.",
+    bn: "অন্তত একটি সেশন বেছে নাও।",
+    zh: "请至少选择一个时段。",
+    hi: "कम से कम एक सत्र चुनें।",
+    sw: "Chagua angalau kipindi kimoja.",
+    ha: "Zaɓi aƙalla zama ɗaya.",
+  },
 
   // ---- manage tab ----
   "m.sectionAria": {
