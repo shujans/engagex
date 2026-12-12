@@ -35,6 +35,14 @@ import {
   type SessionId,
 } from "./analyzerLogic";
 import { LinkAnalyzer, loadBatches } from "./LinkAnalyzer";
+import {
+  addCantCommentEntry,
+  deriveCantCommentSource,
+  parseCantCommentEntries,
+  removeCantCommentEntry,
+  type CantCommentEntry,
+} from "./cantCommentLogic";
+import { CantCommentTab } from "./CantCommentTab";
 import { SkippedLinksList } from "./SkippedLinksList";
 import { AuthPage } from "./AuthPage";
 import { fetchProfile, isSupabaseConfigured, supabase } from "./supabaseClient";
@@ -90,12 +98,19 @@ function loadProvider(customProviders: CustomProvider[]): Provider {
    Engagement Schedule (its own Schedule / Distribution sub-tabs), the
    Documentation guide, or Manage (groups + AI providers). */
 const TAB_LS = "xcb-tab";
-type Tab = "comments" | "analyzer" | "schedule" | "documentation" | "manage";
+type Tab =
+  | "comments"
+  | "analyzer"
+  | "cantcomment"
+  | "schedule"
+  | "documentation"
+  | "manage";
 function loadTab(): Tab {
   try {
     const v = window.localStorage.getItem(TAB_LS);
     return v === "comments" ||
       v === "analyzer" ||
+      v === "cantcomment" ||
       v === "schedule" ||
       v === "documentation" ||
       v === "manage"
@@ -236,6 +251,29 @@ function persistLinkCopiedMap(m: LinkCopiedMap) {
     window.localStorage.setItem(LINK_COPIED_LS, JSON.stringify(m));
   } catch {
     /* storage unavailable — marks just won't persist */
+  }
+}
+
+/* "Can't comment" stored links persist across reloads and sync
+   across devices: posts that would not accept a comment yet, kept
+   grouped by group in their own tab until removed by hand. The
+   card Reset never clears them, and there is no session-end
+   auto-remove. */
+const CANT_COMMENT_LS = "xcb-cant-comment-v1";
+function loadCantComment(): CantCommentEntry[] {
+  try {
+    const raw = window.localStorage.getItem(CANT_COMMENT_LS);
+    if (!raw) return [];
+    return parseCantCommentEntries(JSON.parse(raw) as unknown);
+  } catch {
+    return [];
+  }
+}
+function persistCantComment(entries: CantCommentEntry[]) {
+  try {
+    window.localStorage.setItem(CANT_COMMENT_LS, JSON.stringify(entries));
+  } catch {
+    /* storage unavailable — stored links just won't persist */
   }
 }
 
@@ -631,6 +669,7 @@ export function App() {
   const [visitedMap, setVisitedMap] = useState<VisitedMap>(loadVisitedMap);
   const [doneMap, setDoneMap] = useState<DoneMap>(loadDoneMap);
   const [linkCopiedMap, setLinkCopiedMap] = useState<LinkCopiedMap>(loadLinkCopiedMap);
+  const [cantComment, setCantComment] = useState<CantCommentEntry[]>(loadCantComment);
   const [lastSend, setLastSend] = useState<LastSend | null>(loadLastSend);
   /* Session-end leftover prompt: {n} pending links + minutes until the
      next session start, at the moment the rollover was detected. */
@@ -1230,6 +1269,40 @@ export function App() {
     markLinkCopied(item.id);
   };
 
+  /* Per-card "Can't comment": the post opened but will not accept a
+     comment yet. Store the link in the Can't Comment tab (grouped by
+     its group + session, deduped by URL) and mark the card Done, so
+     it counts as engaged for Next 20 and the skipped logic. Tapping
+     again on an already-stored link changes nothing except keeping
+     the Done mark on. */
+  const handleCantComment = (item: Item) => {
+    if (!item.id || item.id === "raw") return;
+    const source = deriveCantCommentSource(
+      { id: item.id, url: item.url },
+      loadBatches(),
+    );
+    const { next, added } = addCantCommentEntry(cantComment, {
+      url: item.url,
+      group: source.group,
+      session: source.session,
+      at: Date.now(),
+    });
+    if (added) {
+      setCantComment(next);
+      persistCantComment(next);
+    }
+    if (!doneMap[item.id]) toggleDone(item.id);
+    toast(t(added ? "cc.storedToast" : "cc.alreadyStoredToast"));
+  };
+
+  const handleRemoveCantComment = useCallback((url: string) => {
+    setCantComment((prev) => {
+      const next = removeCantCommentEntry(prev, url);
+      persistCantComment(next);
+      return next;
+    });
+  }, []);
+
   const handleRegen = async (item: Item) => {
     if (item.working) return;
     patchItem(item.uid, { working: true });
@@ -1432,6 +1505,17 @@ export function App() {
               onClick={() => navTo("comments")}
             >
               {t("nav.comments")}
+            </button>
+            <button
+              type="button"
+              aria-current={tab === "cantcomment" ? "page" : undefined}
+              className={tab === "cantcomment" ? "on" : undefined}
+              onClick={() => navTo("cantcomment")}
+            >
+              {t("nav.cantComment")}
+              {cantComment.length > 0 && (
+                <span className="nav-count">{fmt(cantComment.length)}</span>
+              )}
             </button>
             <button
               type="button"
@@ -1805,10 +1889,12 @@ export function App() {
                     visited={!!visitedMap[item.id]}
                     done={!!doneMap[item.id]}
                     linkCopied={!!linkCopiedMap[item.id]}
+                    cantStored={cantComment.some((e) => e.url === item.url)}
                     customProviders={customProviders}
                     onVisit={() => markVisited(item.id)}
                     onCopy={() => handleCopy(item)}
                     onCopyLink={() => handleCopyLink(item)}
+                    onCantComment={() => handleCantComment(item)}
                     onRegen={() => handleRegen(item)}
                     onRetry={() => handleRetry(item)}
                     onManual={(text) => handleManual(item, text)}
@@ -1911,6 +1997,14 @@ export function App() {
           </>
         )}
 
+        {tab === "cantcomment" && (
+          <CantCommentTab
+            entries={cantComment}
+            copyText={copyText}
+            onRemove={handleRemoveCantComment}
+          />
+        )}
+
         {tab === "analyzer" && (
           <LinkAnalyzer
             copyText={copyText}
@@ -2006,10 +2100,12 @@ function ResultCard({
   visited,
   done,
   linkCopied,
+  cantStored,
   customProviders,
   onVisit,
   onCopy,
   onCopyLink,
+  onCantComment,
   onRegen,
   onRetry,
   onManual,
@@ -2019,10 +2115,12 @@ function ResultCard({
   visited: boolean;
   done: boolean;
   linkCopied: boolean;
+  cantStored: boolean;
   customProviders: CustomProvider[];
   onVisit: () => void;
   onCopy: () => void;
   onCopyLink: () => void;
+  onCantComment: () => void;
   onRegen: () => void;
   onRetry: () => void;
   onManual: (text: string) => void;
@@ -2162,6 +2260,15 @@ function ResultCard({
           >
             {linkCopied ? t("rc.linkCopied") : t("rc.copyLink")}
           </button>
+          {item.id !== "raw" && (
+            <button
+              className={"btn small" + (cantStored ? " cant-stored" : " cant-comment")}
+              type="button"
+              onClick={onCantComment}
+            >
+              {cantStored ? t("rc.cantStored") : t("rc.cantComment")}
+            </button>
+          )}
         </div>
       )}
     </article>

@@ -65,6 +65,7 @@ export const SYNC_KEYS: readonly string[] = [
   "xcb-last-send-v1",
   "xcb-leftover-v1",
   "xcb-group-done-v1",
+  "xcb-cant-comment-v1",
 ];
 
 /** Dynamic per-provider keys: xcb-key-custom-<provider id>. Each one
