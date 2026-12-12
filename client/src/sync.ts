@@ -31,6 +31,9 @@ export const SYNC_TABLE = "user_data";
 /** Debounce for cloud writes after a local change. */
 export const SYNC_DEBOUNCE_MS = 1000;
 
+/** Delay before retrying pending keys after a failed cloud write. */
+export const SYNC_RETRY_MS = 15000;
+
 /** Every localStorage key whose value belongs to the signed-in user's
     app data and is synced to the cloud, one row per key. */
 export const SYNC_KEYS: readonly string[] = [
@@ -238,6 +241,9 @@ export type SyncEngineOptions = {
   /** Debounce for cloud writes; default SYNC_DEBOUNCE_MS. Tests use a
       small value so they do not wait a second per write. */
   debounceMs?: number;
+  /** Retry delay after a failed write; default SYNC_RETRY_MS. Tests
+      use a small value so they do not wait 15 seconds per retry. */
+  retryMs?: number;
 };
 
 type StorageLike = Pick<
@@ -253,6 +259,8 @@ export class SyncEngine {
   private storage: StorageLike;
   private onStatus: (s: SyncStatus) => void;
   private debounceMs: number;
+  private retryMs: number;
+  private retryTimer: ReturnType<typeof setTimeout> | null = null;
   private timers = new Map<string, ReturnType<typeof setTimeout>>();
   private pending = new Set<string>();
   private stopped = false;
@@ -271,6 +279,7 @@ export class SyncEngine {
     this.storage = storage;
     this.onStatus = onStatus;
     this.debounceMs = options.debounceMs ?? SYNC_DEBOUNCE_MS;
+    this.retryMs = options.retryMs ?? SYNC_RETRY_MS;
     if (typeof window !== "undefined") {
       this.onlineHandler = () => void this.retryPending();
       window.addEventListener("online", this.onlineHandler);
@@ -299,6 +308,7 @@ export class SyncEngine {
     this.stopped = true;
     for (const t of this.timers.values()) clearTimeout(t);
     this.timers.clear();
+    this.clearRetry();
     if (typeof window !== "undefined" && this.onlineHandler) {
       window.removeEventListener("online", this.onlineHandler);
     }
@@ -338,32 +348,62 @@ export class SyncEngine {
     await this.flushAll();
   }
 
+  /** One delayed retry after a failed write, so a network hiccup does
+      not leave the pill on Saving until the next edit or an 'online'
+      event. A new failure resets the delay; success clears it. */
+  private scheduleRetry(): void {
+    if (this.stopped || this.pending.size === 0) return;
+    this.clearRetry();
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      void this.retryPending();
+    }, this.retryMs);
+  }
+
+  private clearRetry(): void {
+    if (this.retryTimer) clearTimeout(this.retryTimer);
+    this.retryTimer = null;
+  }
+
   private async pushKey(
     key: string,
     raw: string,
     now: number,
   ): Promise<boolean> {
-    const { error } = await this.db
-      .from(SYNC_TABLE)
-      .upsert(
-        {
-          user_id: this.userId,
-          data_key: key,
-          data: encodeSyncValue(raw),
-          updated_at: new Date(now).toISOString(),
-        },
-        { onConflict: "user_id,data_key" },
-      );
+    let error: unknown = null;
+    try {
+      const res = await this.db
+        .from(SYNC_TABLE)
+        .upsert(
+          {
+            user_id: this.userId,
+            data_key: key,
+            data: encodeSyncValue(raw),
+            updated_at: new Date(now).toISOString(),
+          },
+          { onConflict: "user_id,data_key" },
+        );
+      error = res.error;
+    } catch (e) {
+      // A thrown error (network hiccup, abort) is the same failure as
+      // a returned one. Without this catch it escaped, the key stayed
+      // pending, and the pill showed Saving forever.
+      error = e;
+    }
     if (error) {
       this.pending.add(key);
       this.setStatus("offline");
+      this.scheduleRetry();
       return false;
     }
     this.pending.delete(key);
     const meta = readMeta(this.storage);
     meta[key] = now;
     writeMeta(this.storage, meta);
-    if (this.pending.size === 0) this.setStatus("synced");
+    if (this.pending.size === 0) {
+      this.clearRetry();
+      this.setStatus("synced");
+    }
     return true;
   }
 
@@ -372,18 +412,28 @@ export class SyncEngine {
     if (this.stopped) return;
     const raw = this.storage.getItem(key);
     if (raw === null) {
-      const { error } = await this.db
-        .from(SYNC_TABLE)
-        .delete()
-        .eq("user_id", this.userId)
-        .eq("data_key", key);
+      let error: unknown = null;
+      try {
+        const res = await this.db
+          .from(SYNC_TABLE)
+          .delete()
+          .eq("user_id", this.userId)
+          .eq("data_key", key);
+        error = res.error;
+      } catch (e) {
+        error = e;
+      }
       if (error) {
         this.pending.add(key);
         this.setStatus("offline");
+        this.scheduleRetry();
         return;
       }
       this.pending.delete(key);
-      if (this.pending.size === 0) this.setStatus("synced");
+      if (this.pending.size === 0) {
+        this.clearRetry();
+        this.setStatus("synced");
+      }
       return;
     }
     await this.pushKey(key, raw, Date.now());
